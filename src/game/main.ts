@@ -1,5 +1,5 @@
 import { AUTO, Game, Scale, Types } from 'phaser';
-import { BootScene } from './scenes/BootScene';
+import { GameScene } from './scenes/GameScene';
 
 const config: Types.Core.GameConfig = {
     type: AUTO,
@@ -12,7 +12,7 @@ const config: Types.Core.GameConfig = {
         autoCenter: Scale.CENTER_BOTH
     },
     scene: [
-        BootScene
+        GameScene
     ]
 };
 
