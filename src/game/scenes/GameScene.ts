@@ -1,25 +1,26 @@
 import { GameObjects, Input, Scene } from 'phaser';
 import { MovementInput } from '../input/MovementInput';
 import { Direction, attemptMove } from '../../systems/movement';
-import { testRoomMap } from '../../content/testMap';
+import { regions } from '../../content/regions';
 import { testEvents } from '../../content/testEvents';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
+import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
+import { RegionDefinition, getRegion } from '../../world/region';
 import { Tile } from '../../world/tileMap';
 
-const ROOM_ORIGIN: PixelPosition = {
-    x: (1024 - testRoomMap.width * TILE_SIZE) / 2,
-    y: (768 - testRoomMap.height * TILE_SIZE) / 2
-};
+const REGION_DEPTH = 0;
+const PLAYER_DEPTH = 10;
+const HUD_DEPTH = 20;
+const PANEL_DEPTH = 30;
 
 export class GameScene extends Scene {
     private movementInput: MovementInput | null = null;
     private interactionKey: Input.Keyboard.Key | null = null;
     private dismissKeys: Input.Keyboard.Key[] = [];
     private runtimeState: RuntimeState = createInitialRuntimeState();
-    private playerPosition: GridPosition = { x: 2, y: 2 };
-    private facing: Direction = 'down';
+    private regionLayer: GameObjects.Container | null = null;
     private playerBody: GameObjects.Rectangle | null = null;
     private facingMarker: GameObjects.Rectangle | null = null;
     private healthText: GameObjects.Text | null = null;
@@ -30,8 +31,7 @@ export class GameScene extends Scene {
     }
 
     create(): void {
-        this.cameras.main.setBackgroundColor('#111318');
-        this.drawRoom();
+        this.renderCurrentRegion();
         this.createPlayer();
 
         if (this.input.keyboard === null) {
@@ -46,7 +46,8 @@ export class GameScene extends Scene {
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ESC)
         ];
         this.createHud();
-        this.renderPlayer();
+        this.syncPlayerFromRuntimeState();
+        this.tryEventAt(this.runtimeState.playerPosition, 'enter');
     }
 
     update(_time: number, _delta: number): void {
@@ -70,71 +71,83 @@ export class GameScene extends Scene {
         }
 
         const result = attemptMove({
-            from: this.playerPosition,
+            from: this.runtimeState.playerPosition,
             direction
-        }, testRoomMap);
+        }, this.getCurrentRegion().tileMap);
 
-        this.playerPosition = result.position;
-        this.facing = result.facing;
-        this.renderPlayer();
+        this.runtimeState = {
+            ...this.runtimeState,
+            playerPosition: result.position,
+            facing: result.facing
+        };
+        this.syncPlayerFromRuntimeState();
 
         if (result.moved) {
-            this.tryEventAt(this.playerPosition, 'enter');
+            this.tryEventAt(this.runtimeState.playerPosition, 'enter');
         }
     }
 
-    private drawRoom(): void {
-        for (let y = 0; y < testRoomMap.height; y += 1) {
-            for (let x = 0; x < testRoomMap.width; x += 1) {
+    private renderCurrentRegion(): void {
+        const region = this.getCurrentRegion();
+        const roomOrigin = this.getRoomOrigin(region);
+
+        this.cameras.main.setBackgroundColor(region.render.backgroundColor);
+        this.regionLayer?.destroy();
+        this.regionLayer = this.add.container(0, 0).setDepth(REGION_DEPTH);
+
+        for (let y = 0; y < region.tileMap.height; y += 1) {
+            for (let x = 0; x < region.tileMap.width; x += 1) {
                 const tilePosition: GridPosition = { x, y };
-                const tile = testRoomMap.tiles[y]?.[x];
+                const tile = region.tileMap.tiles[y]?.[x];
 
                 if (tile === undefined) {
                     continue;
                 }
 
-                const pixel = gridToPixel(tilePosition, TILE_SIZE, ROOM_ORIGIN);
+                const pixel = gridToPixel(tilePosition, TILE_SIZE, roomOrigin);
 
-                this.add.rectangle(
+                this.regionLayer.add(this.add.rectangle(
                     pixel.x,
                     pixel.y,
                     TILE_SIZE,
                     TILE_SIZE,
-                    this.getTileColor(tile)
-                );
+                    this.getTileColor(tile, region)
+                ));
             }
         }
 
-        this.add.rectangle(
-            ROOM_ORIGIN.x + testRoomMap.width * TILE_SIZE / 2,
-            ROOM_ORIGIN.y + testRoomMap.height * TILE_SIZE / 2,
-            testRoomMap.width * TILE_SIZE,
-            testRoomMap.height * TILE_SIZE,
+        this.regionLayer.add(this.add.rectangle(
+            roomOrigin.x + region.tileMap.width * TILE_SIZE / 2,
+            roomOrigin.y + region.tileMap.height * TILE_SIZE / 2,
+            region.tileMap.width * TILE_SIZE,
+            region.tileMap.height * TILE_SIZE,
             0x000000,
             0
-        ).setStrokeStyle(2, 0x9aa6b8);
+        ).setStrokeStyle(2, 0x9aa6b8));
     }
 
-    private getTileColor(tile: Tile): number {
+    private getTileColor(tile: Tile, region: RegionDefinition): number {
         switch (tile.kind) {
             case 'floor':
-                return tile.eventId === undefined ? 0x6f765c : 0x7f875f;
+                return tile.eventId === undefined ? region.render.floorColor : region.render.eventColor;
             case 'wall':
-                return 0x2f3a4a;
+                return region.render.wallColor;
         }
     }
 
     private createPlayer(): void {
-        this.playerBody = this.add.rectangle(0, 0, TILE_SIZE - 8, TILE_SIZE - 8, 0xd9d36a);
-        this.facingMarker = this.add.rectangle(0, 0, 8, 8, 0x2a2e38);
+        this.playerBody = this.add.rectangle(0, 0, TILE_SIZE - 8, TILE_SIZE - 8, 0xd9d36a)
+            .setDepth(PLAYER_DEPTH);
+        this.facingMarker = this.add.rectangle(0, 0, 8, 8, 0x2a2e38)
+            .setDepth(PLAYER_DEPTH + 1);
     }
 
     private createHud(): void {
-        this.healthText = this.add.text(ROOM_ORIGIN.x, ROOM_ORIGIN.y - 32, '', {
+        this.healthText = this.add.text(24, 24, '', {
             fontFamily: 'Arial',
             fontSize: 18,
             color: '#ffffff'
-        });
+        }).setDepth(HUD_DEPTH);
         this.renderHud();
     }
 
@@ -144,21 +157,27 @@ export class GameScene extends Scene {
         }
 
         const vitals = this.runtimeState.playerVitals;
-        this.healthText.setText(`Health ${vitals.currentHealth}/${vitals.maxHealth} | Interact: E`);
+        this.healthText.setText(`${this.getCurrentRegion().displayName} | Health ${vitals.currentHealth}/${vitals.maxHealth} | Move: Arrows/WASD | Interact: E`);
     }
 
-    private renderPlayer(): void {
+    private syncPlayerFromRuntimeState(): void {
         if (this.playerBody === null || this.facingMarker === null) {
             return;
         }
 
-        const pixel = gridToPixel(this.playerPosition, TILE_SIZE, ROOM_ORIGIN);
+        const pixel = gridToPixel(
+            this.runtimeState.playerPosition,
+            TILE_SIZE,
+            this.getRoomOrigin(this.getCurrentRegion())
+        );
 
         this.playerBody.setPosition(pixel.x, pixel.y);
+        this.playerBody.setDepth(PLAYER_DEPTH);
         this.facingMarker.setPosition(
-            pixel.x + this.getFacingOffset(this.facing).x,
-            pixel.y + this.getFacingOffset(this.facing).y
+            pixel.x + this.getFacingOffset(this.runtimeState.facing).x,
+            pixel.y + this.getFacingOffset(this.runtimeState.facing).y
         );
+        this.facingMarker.setDepth(PLAYER_DEPTH + 1);
     }
 
     private consumeInteractionInput(): boolean {
@@ -166,7 +185,7 @@ export class GameScene extends Scene {
             return false;
         }
 
-        this.tryEventAt(getFacingTilePosition(this.playerPosition, this.facing), 'interact');
+        this.tryEventAt(getFacingTilePosition(this.runtimeState.playerPosition, this.runtimeState.facing), 'interact');
         return this.eventPanel !== null;
     }
 
@@ -181,7 +200,7 @@ export class GameScene extends Scene {
 
     private tryEventAt(position: GridPosition, activation: EventActivation): void {
         const event = resolveEventForTile(
-            getTileEventId(testRoomMap, position),
+            getTileEventId(this.getCurrentRegion().tileMap, position),
             testEvents,
             activation,
             this.runtimeState
@@ -193,6 +212,21 @@ export class GameScene extends Scene {
 
         const result = executeEvent(event, this.runtimeState);
         this.runtimeState = result.state;
+
+        if (result.transition !== undefined) {
+            const transition = applyTransition(this.runtimeState, result.transition, regions);
+            this.runtimeState = transition.state;
+
+            if (transition.error !== null) {
+                this.renderHud();
+                this.showEventPanel('Transition Error', transition.error);
+                return;
+            }
+
+            this.renderCurrentRegion();
+            this.syncPlayerFromRuntimeState();
+        }
+
         this.renderHud();
         this.showEventPanel(result.title, result.message);
     }
@@ -222,7 +256,24 @@ export class GameScene extends Scene {
             background,
             titleText,
             bodyText
-        ]);
+        ]).setDepth(PANEL_DEPTH);
+    }
+
+    private getCurrentRegion(): RegionDefinition {
+        const region = getRegion(regions, this.runtimeState.currentRegionId);
+
+        if (region === null) {
+            throw new Error(`Unknown current region: ${this.runtimeState.currentRegionId}`);
+        }
+
+        return region;
+    }
+
+    private getRoomOrigin(region: RegionDefinition): PixelPosition {
+        return {
+            x: (1024 - region.tileMap.width * TILE_SIZE) / 2,
+            y: (768 - region.tileMap.height * TILE_SIZE) / 2
+        };
     }
 
     private getFacingOffset(direction: Direction): PixelPosition {

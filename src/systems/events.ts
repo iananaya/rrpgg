@@ -1,5 +1,6 @@
 import { PlayerVitals, RuntimeState } from '../state/runtimeState';
 import { GridPosition } from '../world/grid';
+import { RegionId } from '../world/region';
 import { TileMap, getTile } from '../world/tileMap';
 import { Direction, getAdjacentPosition } from './movement';
 
@@ -13,6 +14,13 @@ export interface EventDefinition {
     readonly repeatable: boolean;
     readonly title: string;
     readonly message: string;
+    readonly transition?: TransitionTarget;
+}
+
+export interface TransitionTarget {
+    readonly destinationRegionId: RegionId;
+    readonly destinationEntryPointId: string;
+    readonly destinationFacing: Direction;
 }
 
 export interface EventExecutionResult {
@@ -20,6 +28,7 @@ export interface EventExecutionResult {
     readonly title: string;
     readonly message: string;
     readonly consumed: boolean;
+    readonly transition?: TransitionTarget;
 }
 
 export const findEventById = (
@@ -79,12 +88,14 @@ export const executeEvent = (
 
         return {
             state: {
+                ...state,
                 playerVitals,
                 events: { consumedEventIds }
             },
             title: event.title,
             message: `${event.message}\nHealth: ${before}/${playerVitals.maxHealth} -> ${playerVitals.currentHealth}/${playerVitals.maxHealth}`,
-            consumed: !event.repeatable
+            consumed: !event.repeatable,
+            ...(event.transition === undefined ? {} : { transition: event.transition })
         };
     }
 
@@ -95,7 +106,8 @@ export const executeEvent = (
         },
         title: event.title,
         message: event.message,
-        consumed: !event.repeatable
+        consumed: !event.repeatable,
+        ...(event.transition === undefined ? {} : { transition: event.transition })
     };
 };
 

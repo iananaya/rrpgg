@@ -1,22 +1,3 @@
-import { createTileMapFromRows } from '../world/tileMap';
+import { regions } from './regions';
 
-const eventRefs = new Map<string, string>([
-    ['3,2', 'room-note'],
-    ['4,8', 'healing-spring'],
-    ['11,2', 'north-exit-test']
-]);
-
-export const testRoomMap = createTileMapFromRows([
-    '################',
-    '#..............#',
-    '#..............#',
-    '#..............#',
-    '#.....###......#',
-    '#.....###......#',
-    '#.....###......#',
-    '#..............#',
-    '#..............#',
-    '#..............#',
-    '#..............#',
-    '################'
-], eventRefs);
+export const testRoomMap = regions.town.tileMap;

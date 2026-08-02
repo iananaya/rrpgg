@@ -2,27 +2,100 @@ import { EventDefinition } from '../systems/events';
 
 export const testEvents: readonly EventDefinition[] = [
     {
-        id: 'room-note',
-        type: 'message',
-        activation: 'enter',
-        repeatable: false,
-        title: 'Old Sign',
-        message: 'The sign reads: keep moving one step at a time.'
-    },
-    {
-        id: 'healing-spring',
+        id: 'town-heal',
         type: 'heal',
         activation: 'enter',
         repeatable: true,
-        title: 'Healing Spring',
-        message: 'The spring restores your health.'
+        title: 'Town Well',
+        message: 'The town well restores your health.'
     },
     {
-        id: 'north-exit-test',
+        id: 'town-to-wilderness',
         type: 'transition-test',
-        activation: 'interact',
+        activation: 'enter',
         repeatable: true,
-        title: 'Transition Test',
-        message: 'A transition to another area would happen here.'
+        title: 'Town Gate',
+        message: 'You leave town for the wilderness.',
+        transition: {
+            destinationRegionId: 'wilderness',
+            destinationEntryPointId: 'fromTown',
+            destinationFacing: 'right'
+        }
+    },
+    {
+        id: 'wilderness-to-town',
+        type: 'transition-test',
+        activation: 'enter',
+        repeatable: true,
+        title: 'Road to Town',
+        message: 'You return to town.',
+        transition: {
+            destinationRegionId: 'town',
+            destinationEntryPointId: 'fromWilderness',
+            destinationFacing: 'left'
+        }
+    },
+    {
+        id: 'wilderness-warning',
+        type: 'message',
+        activation: 'enter',
+        repeatable: false,
+        title: 'Bent Trail Marker',
+        message: 'The trail marker points toward an old dungeon.'
+    },
+    {
+        id: 'wilderness-to-dungeon',
+        type: 'transition-test',
+        activation: 'enter',
+        repeatable: true,
+        title: 'Dungeon Approach',
+        message: 'You enter the dungeon.',
+        transition: {
+            destinationRegionId: 'dungeon',
+            destinationEntryPointId: 'fromWilderness',
+            destinationFacing: 'right'
+        }
+    },
+    {
+        id: 'dungeon-to-wilderness',
+        type: 'transition-test',
+        activation: 'enter',
+        repeatable: true,
+        title: 'Dungeon Exit',
+        message: 'You step back into the wilderness.',
+        transition: {
+            destinationRegionId: 'wilderness',
+            destinationEntryPointId: 'fromDungeon',
+            destinationFacing: 'left'
+        }
+    },
+    {
+        id: 'dungeon-warning',
+        type: 'message',
+        activation: 'interact',
+        repeatable: false,
+        title: 'Cracked Warning',
+        message: 'A warning is carved into the stone: something waits ahead.'
+    },
+    {
+        id: 'dungeon-to-boss',
+        type: 'transition-test',
+        activation: 'enter',
+        repeatable: true,
+        title: 'Deep Door',
+        message: 'You pass into the boss room. The route is one-way for this prototype.',
+        transition: {
+            destinationRegionId: 'boss-room',
+            destinationEntryPointId: 'fromDungeon',
+            destinationFacing: 'right'
+        }
+    },
+    {
+        id: 'boss-placeholder',
+        type: 'message',
+        activation: 'enter',
+        repeatable: true,
+        title: 'Boss Placeholder',
+        message: 'The boss battle will eventually begin here.'
     }
 ];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { testEvents } from '../src/content/testEvents';
-import { testRoomMap } from '../src/content/testMap';
+import { regions } from '../src/content/regions';
 import { createInitialRuntimeState, RuntimeState } from '../src/state/runtimeState';
 import {
     executeEvent,
@@ -11,6 +11,9 @@ import {
 } from '../src/systems/events';
 
 const stateWithConsumed = (eventId: string): RuntimeState => ({
+    currentRegionId: 'town',
+    playerPosition: { x: 2, y: 5 },
+    facing: 'right',
     playerVitals: {
         currentHealth: 6,
         maxHealth: 10
@@ -22,7 +25,7 @@ const stateWithConsumed = (eventId: string): RuntimeState => ({
 
 describe('event definitions', () => {
     it('looks up an event by ID', () => {
-        expect(findEventById(testEvents, 'room-note')?.type).toBe('message');
+        expect(findEventById(testEvents, 'wilderness-warning')?.type).toBe('message');
     });
 
     it('rejects an unknown event ID safely', () => {
@@ -33,42 +36,42 @@ describe('event definitions', () => {
 
 describe('event runtime behavior', () => {
     it('consumes one-time events', () => {
-        const event = findEventById(testEvents, 'room-note');
+        const event = findEventById(testEvents, 'wilderness-warning');
 
         if (event === null) {
-            throw new Error('Expected room-note event.');
+            throw new Error('Expected wilderness-warning event.');
         }
 
         const result = executeEvent(event, createInitialRuntimeState());
 
-        expect(result.state.events.consumedEventIds.has('room-note')).toBe(true);
-        expect(resolveEventForTile('room-note', testEvents, 'enter', result.state)).toBeNull();
+        expect(result.state.events.consumedEventIds.has('wilderness-warning')).toBe(true);
+        expect(resolveEventForTile('wilderness-warning', testEvents, 'enter', result.state)).toBeNull();
     });
 
     it('allows repeatable events to resolve repeatedly', () => {
         const initialState = createInitialRuntimeState();
-        const first = resolveEventForTile('healing-spring', testEvents, 'enter', initialState);
+        const first = resolveEventForTile('town-heal', testEvents, 'enter', initialState);
 
         if (first === null) {
-            throw new Error('Expected healing-spring event.');
+            throw new Error('Expected town-heal event.');
         }
 
         const result = executeEvent(first, initialState);
-        const second = resolveEventForTile('healing-spring', testEvents, 'enter', result.state);
+        const second = resolveEventForTile('town-heal', testEvents, 'enter', result.state);
 
         expect(first.repeatable).toBe(true);
-        expect(result.state.events.consumedEventIds.has('healing-spring')).toBe(false);
-        expect(second?.id).toBe('healing-spring');
+        expect(result.state.events.consumedEventIds.has('town-heal')).toBe(false);
+        expect(second?.id).toBe('town-heal');
     });
 
     it('does not resolve an event with the wrong activation mode', () => {
-        expect(resolveEventForTile('north-exit-test', testEvents, 'enter', createInitialRuntimeState())).toBeNull();
-        expect(resolveEventForTile('north-exit-test', testEvents, 'interact', createInitialRuntimeState())?.type)
-            .toBe('transition-test');
+        expect(resolveEventForTile('dungeon-warning', testEvents, 'enter', createInitialRuntimeState())).toBeNull();
+        expect(resolveEventForTile('dungeon-warning', testEvents, 'interact', createInitialRuntimeState())?.type)
+            .toBe('message');
     });
 
     it('does not resolve a consumed one-time event', () => {
-        expect(resolveEventForTile('room-note', testEvents, 'enter', stateWithConsumed('room-note'))).toBeNull();
+        expect(resolveEventForTile('wilderness-warning', testEvents, 'enter', stateWithConsumed('wilderness-warning'))).toBeNull();
     });
 
     it('determines the tile in front of the player', () => {
@@ -88,10 +91,10 @@ describe('event runtime behavior', () => {
     });
 
     it('resolves event references from map tiles', () => {
-        const messageTile = testRoomMap.tiles[2]?.[3];
-        const transitionTile = testRoomMap.tiles[2]?.[11];
+        const messageTile = regions.wilderness.tileMap.tiles[2]?.[6];
+        const transitionTile = regions.town.tileMap.tiles[5]?.[14];
 
-        expect(messageTile?.eventId).toBe('room-note');
-        expect(transitionTile?.eventId).toBe('north-exit-test');
+        expect(messageTile?.eventId).toBe('wilderness-warning');
+        expect(transitionTile?.eventId).toBe('town-to-wilderness');
     });
 });

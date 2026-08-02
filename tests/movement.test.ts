@@ -79,29 +79,29 @@ describe('tile-map movement', () => {
 
     it('blocks movement into an interior obstacle', () => {
         const result = attemptMove({
-            from: { x: 5, y: 4 },
+            from: { x: 3, y: 2 },
             direction: 'right'
         }, testRoomMap);
 
-        expect(result.position).toEqual({ x: 5, y: 4 });
+        expect(result.position).toEqual({ x: 3, y: 2 });
         expect(result.facing).toBe('right');
         expect(result.moved).toBe(false);
         expect(result.blocked).toBe(true);
     });
 
     it('allows a valid walkable route around the obstacle', () => {
-        const route = ['down', 'down', 'down', 'right', 'right', 'right', 'right', 'up'] as const;
+        const route = ['down', 'down', 'right', 'right', 'right'] as const;
         const result = route.reduce(
             (position, direction) => attemptMove({ from: position, direction }, testRoomMap).position,
-            { x: 5, y: 4 }
+            { x: 3, y: 2 }
         );
 
-        expect(result).toEqual({ x: 9, y: 6 });
+        expect(result).toEqual({ x: 6, y: 4 });
     });
 
     it('assigns facing direction even when movement is blocked', () => {
         const result = attemptMove({
-            from: { x: 5, y: 4 },
+            from: { x: 3, y: 2 },
             direction: 'right'
         }, testRoomMap);
 
