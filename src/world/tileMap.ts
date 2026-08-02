@@ -5,6 +5,7 @@ export type TileKind = 'floor' | 'wall';
 export interface Tile {
     readonly kind: TileKind;
     readonly walkable: boolean;
+    readonly eventId?: string;
 }
 
 // Tile rows are indexed as tiles[y][x]: y selects the row, x selects the column.
@@ -14,15 +15,16 @@ export interface TileMap {
     readonly tiles: readonly (readonly Tile[])[];
 }
 
-export const floorTile: Tile = {
+export const floorTile = (eventId?: string): Tile => ({
     kind: 'floor',
-    walkable: true
-};
+    walkable: true,
+    ...(eventId === undefined ? {} : { eventId })
+});
 
-export const wallTile: Tile = {
+export const wallTile = (): Tile => ({
     kind: 'wall',
     walkable: false
-};
+});
 
 export const isInsideMap = (map: TileMap, position: GridPosition): boolean => {
     return position.x >= 0
@@ -50,24 +52,35 @@ export const isRectangularTileMap = (map: TileMap): boolean => {
         && map.tiles.every((row) => row.length === map.width);
 };
 
-const tileForSymbol = (symbol: string): Tile => {
+const eventKey = (position: GridPosition): string => `${position.x},${position.y}`;
+
+const tileForSymbol = (symbol: string, eventId?: string): Tile => {
     switch (symbol) {
         case '.':
-            return floorTile;
+            return floorTile(eventId);
         case '#':
-            return wallTile;
+            if (eventId !== undefined) {
+                throw new Error('Wall tiles cannot reference events.');
+            }
+
+            return wallTile();
         default:
             throw new Error(`Unknown tile symbol: ${symbol}`);
     }
 };
 
-export const createTileMapFromRows = (rows: readonly string[]): TileMap => {
+export const createTileMapFromRows = (
+    rows: readonly string[],
+    eventRefs: ReadonlyMap<string, string> = new Map()
+): TileMap => {
     const width = rows[0]?.length ?? 0;
     const height = rows.length;
     const map: TileMap = {
         width,
         height,
-        tiles: rows.map((row) => [...row].map(tileForSymbol))
+        tiles: rows.map((row, y) => [...row].map((symbol, x) => {
+            return tileForSymbol(symbol, eventRefs.get(eventKey({ x, y })));
+        }))
     };
 
     if (!isRectangularTileMap(map)) {

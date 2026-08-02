@@ -1,0 +1,107 @@
+import { PlayerVitals, RuntimeState } from '../state/runtimeState';
+import { GridPosition } from '../world/grid';
+import { TileMap, getTile } from '../world/tileMap';
+import { Direction, getAdjacentPosition } from './movement';
+
+export type EventType = 'message' | 'heal' | 'transition-test';
+export type EventActivation = 'enter' | 'interact';
+
+export interface EventDefinition {
+    readonly id: string;
+    readonly type: EventType;
+    readonly activation: EventActivation;
+    readonly repeatable: boolean;
+    readonly title: string;
+    readonly message: string;
+}
+
+export interface EventExecutionResult {
+    readonly state: RuntimeState;
+    readonly title: string;
+    readonly message: string;
+    readonly consumed: boolean;
+}
+
+export const findEventById = (
+    events: readonly EventDefinition[],
+    eventId: string
+): EventDefinition | null => {
+    return events.find((event) => event.id === eventId) ?? null;
+};
+
+export const hasConsumedEvent = (state: RuntimeState, eventId: string): boolean => {
+    return state.events.consumedEventIds.has(eventId);
+};
+
+export const getFacingTilePosition = (position: GridPosition, direction: Direction): GridPosition => {
+    return getAdjacentPosition(position, direction);
+};
+
+export const healToMaximum = (vitals: PlayerVitals): PlayerVitals => ({
+    currentHealth: vitals.maxHealth,
+    maxHealth: vitals.maxHealth
+});
+
+export const resolveEventForTile = (
+    eventId: string | undefined,
+    events: readonly EventDefinition[],
+    activation: EventActivation,
+    state: RuntimeState
+): EventDefinition | null => {
+    if (eventId === undefined) {
+        return null;
+    }
+
+    const event = findEventById(events, eventId);
+
+    if (event === null || event.activation !== activation) {
+        return null;
+    }
+
+    if (!event.repeatable && hasConsumedEvent(state, event.id)) {
+        return null;
+    }
+
+    return event;
+};
+
+export const executeEvent = (
+    event: EventDefinition,
+    state: RuntimeState
+): EventExecutionResult => {
+    const consumedEventIds = event.repeatable
+        ? state.events.consumedEventIds
+        : new Set([...state.events.consumedEventIds, event.id]);
+
+    if (event.type === 'heal') {
+        const before = state.playerVitals.currentHealth;
+        const playerVitals = healToMaximum(state.playerVitals);
+
+        return {
+            state: {
+                playerVitals,
+                events: { consumedEventIds }
+            },
+            title: event.title,
+            message: `${event.message}\nHealth: ${before}/${playerVitals.maxHealth} -> ${playerVitals.currentHealth}/${playerVitals.maxHealth}`,
+            consumed: !event.repeatable
+        };
+    }
+
+    return {
+        state: {
+            ...state,
+            events: { consumedEventIds }
+        },
+        title: event.title,
+        message: event.message,
+        consumed: !event.repeatable
+    };
+};
+
+export const getTileEventId = (
+    map: TileMap,
+    position: GridPosition
+): string | undefined => {
+    return getTile(map, position)?.eventId;
+};
