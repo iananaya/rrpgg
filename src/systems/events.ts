@@ -6,7 +6,7 @@ import { RegionId } from '../world/region';
 import { TileMap, getTile } from '../world/tileMap';
 import { Direction, getAdjacentPosition } from './movement';
 
-export type EventType = 'message' | 'heal' | 'transition-test' | 'potion-pickup';
+export type EventType = 'message' | 'heal' | 'transition-test' | 'potion-pickup' | 'battle';
 export type EventActivation = 'enter' | 'interact';
 
 export interface EventDefinition {
@@ -17,6 +17,7 @@ export interface EventDefinition {
     readonly title: string;
     readonly message: string;
     readonly transition?: TransitionTarget;
+    readonly enemyId?: string;
 }
 
 export interface TransitionTarget {

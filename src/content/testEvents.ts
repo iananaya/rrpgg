@@ -52,6 +52,15 @@ export const testEvents: readonly EventDefinition[] = [
         message: 'You find a useful potion beside the trail.'
     },
     {
+        id: 'wilderness-battle',
+        type: 'battle',
+        activation: 'enter',
+        repeatable: false,
+        title: 'Trail Ambush',
+        message: 'A hostile creature blocks the trail.',
+        enemyId: 'trail-slime'
+    },
+    {
         id: 'wilderness-to-dungeon',
         type: 'transition-test',
         activation: 'enter',

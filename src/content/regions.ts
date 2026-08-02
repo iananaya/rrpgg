@@ -53,6 +53,7 @@ export const regions: RegionRegistry = {
             ['1,5', 'wilderness-to-town'],
             ['6,2', 'wilderness-warning'],
             ['9,8', 'wilderness-potion'],
+            ['11,8', 'wilderness-battle'],
             ['14,5', 'wilderness-to-dungeon']
         ])),
         entryPoints: {

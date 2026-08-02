@@ -1,11 +1,13 @@
 import { GameObjects, Input, Scene } from 'phaser';
 import { MovementInput } from '../input/MovementInput';
 import { Direction, attemptMove } from '../../systems/movement';
+import { enemyArchetypes } from '../../content/enemies';
 import { healingPotion, potionArchetypes, weaponArchetypes } from '../../content/items';
 import { regions } from '../../content/regions';
 import { testEvents } from '../../content/testEvents';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
+import { CombatState, createCombatState, findEnemyById, resolveCombatAction } from '../../systems/combat';
 import { findPotionById, findWeaponById, usePotion } from '../../systems/inventory';
 import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
@@ -21,15 +23,20 @@ export class GameScene extends Scene {
     private movementInput: MovementInput | null = null;
     private interactionKey: Input.Keyboard.Key | null = null;
     private inventoryKey: Input.Keyboard.Key | null = null;
+    private attackKey: Input.Keyboard.Key | null = null;
+    private combatPotionKey: Input.Keyboard.Key | null = null;
+    private fleeKey: Input.Keyboard.Key | null = null;
     private dismissKeys: Input.Keyboard.Key[] = [];
     private usePotionKeys: Input.Keyboard.Key[] = [];
     private runtimeState: RuntimeState = createInitialRuntimeState();
+    private combatState: CombatState | null = null;
     private regionLayer: GameObjects.Container | null = null;
     private playerBody: GameObjects.Rectangle | null = null;
     private facingMarker: GameObjects.Rectangle | null = null;
     private healthText: GameObjects.Text | null = null;
     private eventPanel: GameObjects.Container | null = null;
     private inventoryPanel: GameObjects.Container | null = null;
+    private combatPanel: GameObjects.Container | null = null;
 
     constructor() {
         super('GameScene');
@@ -46,6 +53,9 @@ export class GameScene extends Scene {
         this.movementInput = new MovementInput(this.input.keyboard);
         this.interactionKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.E);
         this.inventoryKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.I);
+        this.attackKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.A);
+        this.combatPotionKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.P);
+        this.fleeKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.F);
         this.dismissKeys = [
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ENTER),
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE),
@@ -63,6 +73,11 @@ export class GameScene extends Scene {
     update(_time: number, _delta: number): void {
         if (this.eventPanel !== null) {
             this.consumeDismissInput();
+            return;
+        }
+
+        if (this.combatPanel !== null) {
+            this.consumeCombatInput();
             return;
         }
 
@@ -266,6 +281,11 @@ export class GameScene extends Scene {
             return;
         }
 
+        if (event.type === 'battle') {
+            this.startCombat(event.id, event.enemyId);
+            return;
+        }
+
         const result = executeEvent(event, this.runtimeState);
         this.runtimeState = result.state;
 
@@ -285,6 +305,93 @@ export class GameScene extends Scene {
 
         this.renderHud();
         this.showEventPanel(result.title, result.message);
+    }
+
+    private startCombat(eventId: string, enemyId: string | undefined): void {
+        if (enemyId === undefined) {
+            this.showEventPanel('Battle Error', 'Battle event is missing an enemy.');
+            return;
+        }
+
+        const enemy = findEnemyById(enemyArchetypes, enemyId);
+
+        if (enemy === null) {
+            this.showEventPanel('Battle Error', `Unknown enemy: ${enemyId}`);
+            return;
+        }
+
+        this.combatState = createCombatState(eventId, enemy);
+        this.showCombatPanel();
+    }
+
+    private consumeCombatInput(): void {
+        if (this.combatState === null) {
+            this.closeCombatPanel();
+            return;
+        }
+
+        if (this.attackKey !== null && Input.Keyboard.JustDown(this.attackKey)) {
+            this.resolveCombatInput('attack');
+            return;
+        }
+
+        if (this.combatPotionKey !== null && Input.Keyboard.JustDown(this.combatPotionKey)) {
+            this.resolveCombatInput('use-potion');
+            return;
+        }
+
+        if (this.fleeKey !== null && Input.Keyboard.JustDown(this.fleeKey)) {
+            this.resolveCombatInput('flee');
+        }
+    }
+
+    private resolveCombatInput(action: 'attack' | 'use-potion' | 'flee'): void {
+        if (this.combatState === null) {
+            return;
+        }
+
+        const enemy = findEnemyById(enemyArchetypes, this.combatState.enemyId);
+        const weapon = findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId);
+
+        if (enemy === null || weapon === null) {
+            this.closeCombatPanel();
+            this.showEventPanel('Combat Error', 'Combat content could not be resolved.');
+            return;
+        }
+
+        const result = resolveCombatAction(
+            action,
+            this.runtimeState,
+            this.combatState,
+            enemy,
+            weapon,
+            healingPotion
+        );
+        this.runtimeState = result.runtimeState;
+        this.combatState = result.combatState;
+        this.renderHud();
+
+        if (result.outcome === 'ongoing') {
+            this.showCombatPanel();
+            return;
+        }
+
+        this.closeCombatPanel();
+
+        if (result.outcome === 'victory') {
+            this.showEventPanel('Victory', `${enemy.displayName} is defeated.`);
+            return;
+        }
+
+        if (result.outcome === 'flee') {
+            this.showEventPanel('Fled', 'You escape the battle.');
+            return;
+        }
+
+        this.renderCurrentRegion();
+        this.syncPlayerFromRuntimeState();
+        this.renderHud();
+        this.showEventPanel('Defeat', 'You wake up back in town. Your inventory persists.');
     }
 
     private showEventPanel(title: string, message: string): void {
@@ -357,6 +464,55 @@ export class GameScene extends Scene {
     private closeInventoryPanel(): void {
         this.inventoryPanel?.destroy();
         this.inventoryPanel = null;
+    }
+
+    private showCombatPanel(): void {
+        this.combatPanel?.destroy();
+
+        if (this.combatState === null) {
+            return;
+        }
+
+        const enemy = findEnemyById(enemyArchetypes, this.combatState.enemyId);
+        const weapon = findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId);
+        const width = 640;
+        const height = 230;
+        const x = 512;
+        const y = 555;
+        const lines = [
+            `Enemy: ${enemy?.displayName ?? 'Unknown'} ${this.combatState.enemyHealth}/${enemy?.maxHealth ?? '?'}`,
+            `Player Health: ${this.runtimeState.playerVitals.currentHealth}/${this.runtimeState.playerVitals.maxHealth}`,
+            `Weapon: ${weapon?.displayName ?? 'Unknown'}`,
+            `Potions: ${this.runtimeState.inventory.potionQuantity}`,
+            'A: Attack | P: Use potion | F: Flee',
+            ...this.combatState.log.slice(-3)
+        ];
+
+        const background = this.add.rectangle(0, 0, width, height, 0x10151f, 0.97)
+            .setStrokeStyle(2, 0xd95f5f);
+        const titleText = this.add.text(-width / 2 + 24, -height / 2 + 20, 'Combat', {
+            fontFamily: 'Arial',
+            fontSize: 22,
+            color: '#ffffff'
+        });
+        const bodyText = this.add.text(-width / 2 + 24, -height / 2 + 58, lines.join('\n'), {
+            fontFamily: 'Arial',
+            fontSize: 16,
+            color: '#d8dde8',
+            wordWrap: { width: width - 48 }
+        });
+
+        this.combatPanel = this.add.container(x, y, [
+            background,
+            titleText,
+            bodyText
+        ]).setDepth(PANEL_DEPTH);
+    }
+
+    private closeCombatPanel(): void {
+        this.combatPanel?.destroy();
+        this.combatPanel = null;
+        this.combatState = null;
     }
 
     private getEquippedWeaponName(): string {
