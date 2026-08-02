@@ -1,16 +1,13 @@
 import { GameObjects, Scene } from 'phaser';
 import { MovementInput } from '../input/MovementInput';
 import { Direction, attemptMove } from '../../systems/movement';
-import { GridPosition, PixelPosition, RoomBounds, TILE_SIZE, gridToPixel, isBoundaryTile } from '../../world/grid';
-
-const ROOM: RoomBounds = {
-    width: 16,
-    height: 12
-};
+import { testRoomMap } from '../../content/testMap';
+import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
+import { Tile } from '../../world/tileMap';
 
 const ROOM_ORIGIN: PixelPosition = {
-    x: (1024 - ROOM.width * TILE_SIZE) / 2,
-    y: (768 - ROOM.height * TILE_SIZE) / 2
+    x: (1024 - testRoomMap.width * TILE_SIZE) / 2,
+    y: (768 - testRoomMap.height * TILE_SIZE) / 2
 };
 
 export class GameScene extends Scene {
@@ -51,7 +48,7 @@ export class GameScene extends Scene {
         const result = attemptMove({
             from: this.playerPosition,
             direction
-        }, ROOM);
+        }, testRoomMap);
 
         this.playerPosition = result.position;
         this.facing = result.facing;
@@ -59,30 +56,44 @@ export class GameScene extends Scene {
     }
 
     private drawRoom(): void {
-        for (let y = 0; y < ROOM.height; y += 1) {
-            for (let x = 0; x < ROOM.width; x += 1) {
+        for (let y = 0; y < testRoomMap.height; y += 1) {
+            for (let x = 0; x < testRoomMap.width; x += 1) {
                 const tilePosition: GridPosition = { x, y };
+                const tile = testRoomMap.tiles[y]?.[x];
+
+                if (tile === undefined) {
+                    continue;
+                }
+
                 const pixel = gridToPixel(tilePosition, TILE_SIZE, ROOM_ORIGIN);
-                const isWall = isBoundaryTile(tilePosition, ROOM);
 
                 this.add.rectangle(
                     pixel.x,
                     pixel.y,
                     TILE_SIZE,
                     TILE_SIZE,
-                    isWall ? 0x2f3a4a : 0x6f765c
+                    this.getTileColor(tile)
                 );
             }
         }
 
         this.add.rectangle(
-            ROOM_ORIGIN.x + ROOM.width * TILE_SIZE / 2,
-            ROOM_ORIGIN.y + ROOM.height * TILE_SIZE / 2,
-            ROOM.width * TILE_SIZE,
-            ROOM.height * TILE_SIZE,
+            ROOM_ORIGIN.x + testRoomMap.width * TILE_SIZE / 2,
+            ROOM_ORIGIN.y + testRoomMap.height * TILE_SIZE / 2,
+            testRoomMap.width * TILE_SIZE,
+            testRoomMap.height * TILE_SIZE,
             0x000000,
             0
         ).setStrokeStyle(2, 0x9aa6b8);
+    }
+
+    private getTileColor(tile: Tile): number {
+        switch (tile.kind) {
+            case 'floor':
+                return 0x6f765c;
+            case 'wall':
+                return 0x2f3a4a;
+        }
     }
 
     private createPlayer(): void {

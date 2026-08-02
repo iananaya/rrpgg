@@ -1,4 +1,5 @@
-import { GridPosition, RoomBounds, isBoundaryTile } from '../world/grid';
+import { GridPosition } from '../world/grid';
+import { TileMap, isWalkableTile } from '../world/tileMap';
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
@@ -30,14 +31,14 @@ export const getAdjacentPosition = (position: GridPosition, direction: Direction
     };
 };
 
-export const canOccupyTile = (position: GridPosition, room: RoomBounds): boolean => {
-    return !isBoundaryTile(position, room);
+export const canOccupyTile = (position: GridPosition, map: TileMap): boolean => {
+    return isWalkableTile(map, position);
 };
 
-export const attemptMove = (request: MovementRequest, room: RoomBounds): MovementResult => {
+export const attemptMove = (request: MovementRequest, map: TileMap): MovementResult => {
     const target = getAdjacentPosition(request.from, request.direction);
 
-    if (!canOccupyTile(target, room)) {
+    if (!canOccupyTile(target, map)) {
         return {
             position: request.from,
             facing: request.direction,
