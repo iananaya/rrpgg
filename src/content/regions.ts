@@ -107,7 +107,7 @@ export const regions: RegionRegistry = {
             '#..............#',
             '#....######....#',
             '#....#....#....#',
-            '#....#....#....#',
+            '#.........#....#',
             '#....######....#',
             '#..............#',
             '#......##......#',
@@ -115,7 +115,7 @@ export const regions: RegionRegistry = {
             '#..............#',
             '################'
         ], new Map([
-            ['8,5', 'boss-placeholder']
+            ['8,5', 'boss-battle']
         ])),
         entryPoints: {
             fromDungeon: { position: { x: 2, y: 9 }, facing: 'right' }

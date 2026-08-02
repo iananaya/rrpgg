@@ -1,13 +1,17 @@
 import { GameObjects, Input, Scene } from 'phaser';
 import { MovementInput } from '../input/MovementInput';
 import { Direction, attemptMove } from '../../systems/movement';
+import { bossArchetypes } from '../../content/bosses';
 import { enemyArchetypes } from '../../content/enemies';
+import { fixedAdventure } from '../../content/fixedAdventure';
 import { healingPotion, potionArchetypes, weaponArchetypes } from '../../content/items';
 import { regions } from '../../content/regions';
 import { testEvents } from '../../content/testEvents';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
-import { CombatState, createCombatState, findEnemyById, resolveCombatAction } from '../../systems/combat';
+import { validateFixedAdventure } from '../../systems/adventureValidation';
+import { createRunSummary, resetRuntimeState } from '../../systems/adventureState';
+import { CombatAction, CombatEffect, CombatOutcome, CombatState, createCombatState, findEnemyById, resolveCombatAction } from '../../systems/combat';
 import { findPotionById, findWeaponById, usePotion } from '../../systems/inventory';
 import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
@@ -18,6 +22,7 @@ const REGION_DEPTH = 0;
 const PLAYER_DEPTH = 10;
 const HUD_DEPTH = 20;
 const PANEL_DEPTH = 30;
+const COMBAT_EFFECT_DELAY_MS = 700;
 
 export class GameScene extends Scene {
     private movementInput: MovementInput | null = null;
@@ -26,10 +31,15 @@ export class GameScene extends Scene {
     private attackKey: Input.Keyboard.Key | null = null;
     private combatPotionKey: Input.Keyboard.Key | null = null;
     private fleeKey: Input.Keyboard.Key | null = null;
+    private restartKey: Input.Keyboard.Key | null = null;
     private dismissKeys: Input.Keyboard.Key[] = [];
     private usePotionKeys: Input.Keyboard.Key[] = [];
     private runtimeState: RuntimeState = createInitialRuntimeState();
     private combatState: CombatState | null = null;
+    private queuedCombatEffects: CombatEffect[] = [];
+    private queuedCombatOutcome: CombatOutcome | null = null;
+    private queuedCombatEnemyName = '';
+    private combatInputLocked = false;
     private regionLayer: GameObjects.Container | null = null;
     private playerBody: GameObjects.Rectangle | null = null;
     private facingMarker: GameObjects.Rectangle | null = null;
@@ -37,12 +47,19 @@ export class GameScene extends Scene {
     private eventPanel: GameObjects.Container | null = null;
     private inventoryPanel: GameObjects.Container | null = null;
     private combatPanel: GameObjects.Container | null = null;
+    private victoryPanel: GameObjects.Container | null = null;
 
     constructor() {
         super('GameScene');
     }
 
     create(): void {
+        const validation = validateFixedAdventure(fixedAdventure);
+
+        if (!validation.valid) {
+            throw new Error(`Fixed adventure validation failed:\n${validation.errors.join('\n')}`);
+        }
+
         this.renderCurrentRegion();
         this.createPlayer();
 
@@ -56,6 +73,7 @@ export class GameScene extends Scene {
         this.attackKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.A);
         this.combatPotionKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.P);
         this.fleeKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.F);
+        this.restartKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.R);
         this.dismissKeys = [
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ENTER),
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE),
@@ -71,6 +89,11 @@ export class GameScene extends Scene {
     }
 
     update(_time: number, _delta: number): void {
+        if (this.victoryPanel !== null) {
+            this.consumeVictoryInput();
+            return;
+        }
+
         if (this.eventPanel !== null) {
             this.consumeDismissInput();
             return;
@@ -313,20 +336,28 @@ export class GameScene extends Scene {
             return;
         }
 
-        const enemy = findEnemyById(enemyArchetypes, enemyId);
+        const boss = findEnemyById(bossArchetypes, enemyId);
+        const enemy = boss ?? findEnemyById(enemyArchetypes, enemyId);
 
         if (enemy === null) {
             this.showEventPanel('Battle Error', `Unknown enemy: ${enemyId}`);
             return;
         }
 
-        this.combatState = createCombatState(eventId, enemy);
+        this.combatState = createCombatState(eventId, enemy, {
+            canFlee: boss === null,
+            isBoss: boss !== null
+        });
         this.showCombatPanel();
     }
 
     private consumeCombatInput(): void {
         if (this.combatState === null) {
             this.closeCombatPanel();
+            return;
+        }
+
+        if (this.combatInputLocked) {
             return;
         }
 
@@ -345,12 +376,12 @@ export class GameScene extends Scene {
         }
     }
 
-    private resolveCombatInput(action: 'attack' | 'use-potion' | 'flee'): void {
+    private resolveCombatInput(action: CombatAction): void {
         if (this.combatState === null) {
             return;
         }
 
-        const enemy = findEnemyById(enemyArchetypes, this.combatState.enemyId);
+        const enemy = findEnemyById([...enemyArchetypes, ...bossArchetypes], this.combatState.enemyId);
         const weapon = findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId);
 
         if (enemy === null || weapon === null) {
@@ -367,31 +398,11 @@ export class GameScene extends Scene {
             weapon,
             healingPotion
         );
-        this.runtimeState = result.runtimeState;
-        this.combatState = result.combatState;
-        this.renderHud();
-
-        if (result.outcome === 'ongoing') {
-            this.showCombatPanel();
-            return;
-        }
-
-        this.closeCombatPanel();
-
-        if (result.outcome === 'victory') {
-            this.showEventPanel('Victory', `${enemy.displayName} is defeated.`);
-            return;
-        }
-
-        if (result.outcome === 'flee') {
-            this.showEventPanel('Fled', 'You escape the battle.');
-            return;
-        }
-
-        this.renderCurrentRegion();
-        this.syncPlayerFromRuntimeState();
-        this.renderHud();
-        this.showEventPanel('Defeat', 'You wake up back in town. Your inventory persists.');
+        this.queuedCombatEffects = [...result.effects];
+        this.queuedCombatOutcome = result.outcome;
+        this.queuedCombatEnemyName = enemy.displayName;
+        this.combatInputLocked = true;
+        this.revealNextCombatEffect();
     }
 
     private showEventPanel(title: string, message: string): void {
@@ -473,7 +484,7 @@ export class GameScene extends Scene {
             return;
         }
 
-        const enemy = findEnemyById(enemyArchetypes, this.combatState.enemyId);
+        const enemy = findEnemyById([...enemyArchetypes, ...bossArchetypes], this.combatState.enemyId);
         const weapon = findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId);
         const width = 640;
         const height = 230;
@@ -484,8 +495,8 @@ export class GameScene extends Scene {
             `Player Health: ${this.runtimeState.playerVitals.currentHealth}/${this.runtimeState.playerVitals.maxHealth}`,
             `Weapon: ${weapon?.displayName ?? 'Unknown'}`,
             `Potions: ${this.runtimeState.inventory.potionQuantity}`,
-            'A: Attack | P: Use potion | F: Flee',
-            ...this.combatState.log.slice(-3)
+            this.combatState.canFlee ? 'A: Attack | P: Use potion | F: Flee' : 'A: Attack | P: Use potion | Flee unavailable',
+            ...this.combatState.log.slice(0, 3)
         ];
 
         const background = this.add.rectangle(0, 0, width, height, 0x10151f, 0.97)
@@ -513,6 +524,131 @@ export class GameScene extends Scene {
         this.combatPanel?.destroy();
         this.combatPanel = null;
         this.combatState = null;
+        this.queuedCombatEffects = [];
+        this.queuedCombatOutcome = null;
+        this.combatInputLocked = false;
+    }
+
+    private revealNextCombatEffect(): void {
+        const effect = this.queuedCombatEffects.shift();
+
+        if (effect === undefined) {
+            this.finishCombatQueue();
+            return;
+        }
+
+        this.runtimeState = effect.runtimeState;
+        this.combatState = effect.combatState;
+        this.renderHud();
+
+        if (this.combatState !== null) {
+            this.showCombatPanel();
+        }
+
+        this.time.delayedCall(COMBAT_EFFECT_DELAY_MS, () => {
+            this.revealNextCombatEffect();
+        });
+    }
+
+    private finishCombatQueue(): void {
+        const outcome = this.queuedCombatOutcome;
+        const enemyName = this.queuedCombatEnemyName;
+
+        this.queuedCombatOutcome = null;
+        this.queuedCombatEnemyName = '';
+
+        if (outcome === 'ongoing') {
+            this.combatInputLocked = false;
+            return;
+        }
+
+        this.closeCombatPanel();
+
+        if (outcome === 'victory') {
+            this.showEventPanel('Victory', `${enemyName} is defeated.`);
+            return;
+        }
+
+        if (outcome === 'adventure-victory') {
+            this.showVictoryPanel();
+            return;
+        }
+
+        if (outcome === 'flee') {
+            this.showEventPanel('Fled', 'You escape the battle.');
+            return;
+        }
+
+        this.renderCurrentRegion();
+        this.syncPlayerFromRuntimeState();
+        this.renderHud();
+        this.showEventPanel('Defeat', 'You wake up back in town. Your inventory persists.');
+    }
+
+    private showVictoryPanel(): void {
+        this.victoryPanel?.destroy();
+        this.eventPanel?.destroy();
+        this.eventPanel = null;
+
+        const width = 650;
+        const height = 260;
+        const x = 512;
+        const y = 520;
+        const runSummary = createRunSummary(this.runtimeState);
+        const summary = [
+            'Adventure Complete',
+            `Regions visited: ${runSummary.regionsVisited.join(', ')}`,
+            `Regular enemies defeated: ${runSummary.regularEnemiesDefeated}`,
+            `Potions used: ${runSummary.potionsUsed}`,
+            `Remaining health: ${runSummary.remainingHealth}/${runSummary.maximumHealth}`,
+            'Press R to restart the fixed adventure.'
+        ];
+        const background = this.add.rectangle(0, 0, width, height, 0x10151f, 0.98)
+            .setStrokeStyle(2, 0xd9d36a);
+        const titleText = this.add.text(-width / 2 + 24, -height / 2 + 22, 'Victory', {
+            fontFamily: 'Arial',
+            fontSize: 28,
+            color: '#ffffff'
+        });
+        const bodyText = this.add.text(-width / 2 + 24, -height / 2 + 70, summary.join('\n'), {
+            fontFamily: 'Arial',
+            fontSize: 16,
+            color: '#d8dde8',
+            wordWrap: { width: width - 48 }
+        });
+
+        this.victoryPanel = this.add.container(x, y, [
+            background,
+            titleText,
+            bodyText
+        ]).setDepth(PANEL_DEPTH);
+    }
+
+    private consumeVictoryInput(): void {
+        if (this.restartKey === null || !Input.Keyboard.JustDown(this.restartKey)) {
+            return;
+        }
+
+        this.restartAdventure();
+    }
+
+    private restartAdventure(): void {
+        this.eventPanel?.destroy();
+        this.inventoryPanel?.destroy();
+        this.combatPanel?.destroy();
+        this.victoryPanel?.destroy();
+        this.eventPanel = null;
+        this.inventoryPanel = null;
+        this.combatPanel = null;
+        this.victoryPanel = null;
+        this.combatState = null;
+        this.queuedCombatEffects = [];
+        this.queuedCombatOutcome = null;
+        this.combatInputLocked = false;
+        this.runtimeState = resetRuntimeState();
+        this.renderCurrentRegion();
+        this.syncPlayerFromRuntimeState();
+        this.renderHud();
     }
 
     private getEquippedWeaponName(): string {

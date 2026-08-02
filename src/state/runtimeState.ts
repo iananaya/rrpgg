@@ -16,6 +16,13 @@ export interface EventRuntimeState {
     readonly consumedEventIds: ReadonlySet<string>;
 }
 
+export interface RunState {
+    readonly visitedRegionIds: ReadonlySet<RegionId>;
+    readonly regularEnemiesDefeated: number;
+    readonly potionsUsed: number;
+    readonly adventureComplete: boolean;
+}
+
 export interface RuntimeState {
     readonly currentRegionId: RegionId;
     readonly playerPosition: GridPosition;
@@ -23,6 +30,7 @@ export interface RuntimeState {
     readonly playerVitals: PlayerVitals;
     readonly inventory: PlayerInventory;
     readonly events: EventRuntimeState;
+    readonly run: RunState;
 }
 
 export const createInitialRuntimeState = (): RuntimeState => ({
@@ -42,5 +50,11 @@ export const createInitialRuntimeState = (): RuntimeState => ({
     },
     events: {
         consumedEventIds: new Set()
+    },
+    run: {
+        visitedRegionIds: new Set(['town']),
+        regularEnemiesDefeated: 0,
+        potionsUsed: 0,
+        adventureComplete: false
     }
 });

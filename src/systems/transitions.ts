@@ -42,7 +42,11 @@ export const applyTransition = (
             ...state,
             currentRegionId: destination.id,
             playerPosition: entryPoint.position,
-            facing: target.destinationFacing
+            facing: target.destinationFacing,
+            run: {
+                ...state.run,
+                visitedRegionIds: new Set([...state.run.visitedRegionIds, destination.id])
+            }
         },
         error: null
     };

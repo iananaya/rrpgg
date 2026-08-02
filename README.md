@@ -21,7 +21,7 @@ Start the development server:
 npm run dev
 ```
 
-Move with Arrow keys or WASD. Interact with a faced tile by pressing `E`; open inventory with `I`; dismiss event messages with Enter, Space, or Escape. In combat, use `A` to attack, `P` to use a potion, and `F` to flee. If defeated, the player returns to town with health restored and inventory preserved.
+Move with Arrow keys or WASD. Interact with a faced tile by pressing `E`; open inventory with `I`; dismiss event messages with Enter, Space, or Escape. In combat, use `A` to attack, `P` to use a potion, and `F` to flee when available. If defeated, the player returns to town with health restored and inventory preserved. After defeating the boss, press `R` on the victory screen to restart the same fixed adventure.
 
 Run tests:
 

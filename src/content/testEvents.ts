@@ -108,11 +108,12 @@ export const testEvents: readonly EventDefinition[] = [
         }
     },
     {
-        id: 'boss-placeholder',
-        type: 'message',
+        id: 'boss-battle',
+        type: 'battle',
         activation: 'enter',
-        repeatable: true,
-        title: 'Boss Placeholder',
-        message: 'The boss battle will eventually begin here.'
+        repeatable: false,
+        title: 'Boss Encounter',
+        message: 'The boss battle begins.',
+        enemyId: 'cavern-heart'
     }
 ];
