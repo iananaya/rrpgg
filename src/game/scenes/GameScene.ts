@@ -1,10 +1,12 @@
 import { GameObjects, Input, Scene } from 'phaser';
 import { MovementInput } from '../input/MovementInput';
 import { Direction, attemptMove } from '../../systems/movement';
+import { healingPotion, potionArchetypes, weaponArchetypes } from '../../content/items';
 import { regions } from '../../content/regions';
 import { testEvents } from '../../content/testEvents';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
+import { findPotionById, findWeaponById, usePotion } from '../../systems/inventory';
 import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
 import { RegionDefinition, getRegion } from '../../world/region';
@@ -18,13 +20,16 @@ const PANEL_DEPTH = 30;
 export class GameScene extends Scene {
     private movementInput: MovementInput | null = null;
     private interactionKey: Input.Keyboard.Key | null = null;
+    private inventoryKey: Input.Keyboard.Key | null = null;
     private dismissKeys: Input.Keyboard.Key[] = [];
+    private usePotionKeys: Input.Keyboard.Key[] = [];
     private runtimeState: RuntimeState = createInitialRuntimeState();
     private regionLayer: GameObjects.Container | null = null;
     private playerBody: GameObjects.Rectangle | null = null;
     private facingMarker: GameObjects.Rectangle | null = null;
     private healthText: GameObjects.Text | null = null;
     private eventPanel: GameObjects.Container | null = null;
+    private inventoryPanel: GameObjects.Container | null = null;
 
     constructor() {
         super('GameScene');
@@ -40,10 +45,15 @@ export class GameScene extends Scene {
 
         this.movementInput = new MovementInput(this.input.keyboard);
         this.interactionKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.E);
+        this.inventoryKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.I);
         this.dismissKeys = [
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ENTER),
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE),
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ESC)
+        ];
+        this.usePotionKeys = [
+            this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ENTER),
+            this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE)
         ];
         this.createHud();
         this.syncPlayerFromRuntimeState();
@@ -53,6 +63,15 @@ export class GameScene extends Scene {
     update(_time: number, _delta: number): void {
         if (this.eventPanel !== null) {
             this.consumeDismissInput();
+            return;
+        }
+
+        if (this.inventoryPanel !== null) {
+            this.consumeInventoryInput();
+            return;
+        }
+
+        if (this.consumeInventoryToggleInput()) {
             return;
         }
 
@@ -157,7 +176,7 @@ export class GameScene extends Scene {
         }
 
         const vitals = this.runtimeState.playerVitals;
-        this.healthText.setText(`${this.getCurrentRegion().displayName} | Health ${vitals.currentHealth}/${vitals.maxHealth} | Move: Arrows/WASD | Interact: E`);
+        this.healthText.setText(`${this.getCurrentRegion().displayName} | Health ${vitals.currentHealth}/${vitals.maxHealth} | Weapon ${this.getEquippedWeaponName()} | Potions ${this.runtimeState.inventory.potionQuantity} | Move: Arrows/WASD | E: Interact | I: Inventory`);
     }
 
     private syncPlayerFromRuntimeState(): void {
@@ -187,6 +206,43 @@ export class GameScene extends Scene {
 
         this.tryEventAt(getFacingTilePosition(this.runtimeState.playerPosition, this.runtimeState.facing), 'interact');
         return this.eventPanel !== null;
+    }
+
+    private consumeInventoryToggleInput(): boolean {
+        if (this.inventoryKey === null || !Input.Keyboard.JustDown(this.inventoryKey)) {
+            return false;
+        }
+
+        this.showInventoryPanel();
+        return true;
+    }
+
+    private consumeInventoryInput(): void {
+        if (
+            this.inventoryKey !== null
+            && Input.Keyboard.JustDown(this.inventoryKey)
+        ) {
+            this.closeInventoryPanel();
+            return;
+        }
+
+        if (this.dismissKeys.some((key) => key.keyCode === Input.Keyboard.KeyCodes.ESC && Input.Keyboard.JustDown(key))) {
+            this.closeInventoryPanel();
+            return;
+        }
+
+        if (!this.usePotionKeys.some((key) => Input.Keyboard.JustDown(key))) {
+            return;
+        }
+
+        const result = usePotion(this.runtimeState.inventory, this.runtimeState.playerVitals, healingPotion);
+        this.runtimeState = {
+            ...this.runtimeState,
+            inventory: result.inventory,
+            playerVitals: result.vitals
+        };
+        this.renderHud();
+        this.showInventoryPanel(result.message);
     }
 
     private consumeDismissInput(): void {
@@ -257,6 +313,54 @@ export class GameScene extends Scene {
             titleText,
             bodyText
         ]).setDepth(PANEL_DEPTH);
+    }
+
+    private showInventoryPanel(statusMessage = ''): void {
+        this.inventoryPanel?.destroy();
+
+        const width = 520;
+        const height = 180;
+        const x = 512;
+        const y = 584;
+        const weapon = findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId);
+        const potion = findPotionById(potionArchetypes, healingPotion.id);
+        const vitals = this.runtimeState.playerVitals;
+        const lines = [
+            `Weapon: ${weapon?.displayName ?? 'Unknown weapon'}${weapon === null ? '' : ` (${weapon.baseDamage} ${weapon.damageType})`}`,
+            `Potions: ${this.runtimeState.inventory.potionQuantity}${potion === null ? '' : ` (${potion.healingAmount} healing)`}`,
+            `Health: ${vitals.currentHealth}/${vitals.maxHealth}`,
+            statusMessage,
+            'Enter/Space: Use potion | I/Escape: Close'
+        ].filter((line) => line.length > 0);
+
+        const background = this.add.rectangle(0, 0, width, height, 0x10151f, 0.96)
+            .setStrokeStyle(2, 0xd9d36a);
+        const titleText = this.add.text(-width / 2 + 24, -height / 2 + 20, 'Inventory', {
+            fontFamily: 'Arial',
+            fontSize: 22,
+            color: '#ffffff'
+        });
+        const bodyText = this.add.text(-width / 2 + 24, -height / 2 + 58, lines.join('\n'), {
+            fontFamily: 'Arial',
+            fontSize: 16,
+            color: '#d8dde8',
+            wordWrap: { width: width - 48 }
+        });
+
+        this.inventoryPanel = this.add.container(x, y, [
+            background,
+            titleText,
+            bodyText
+        ]).setDepth(PANEL_DEPTH);
+    }
+
+    private closeInventoryPanel(): void {
+        this.inventoryPanel?.destroy();
+        this.inventoryPanel = null;
+    }
+
+    private getEquippedWeaponName(): string {
+        return findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId)?.displayName ?? 'Unknown';
     }
 
     private getCurrentRegion(): RegionDefinition {

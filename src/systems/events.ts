@@ -1,10 +1,12 @@
 import { PlayerVitals, RuntimeState } from '../state/runtimeState';
+import { healingPotion } from '../content/items';
+import { addPotion } from './inventory';
 import { GridPosition } from '../world/grid';
 import { RegionId } from '../world/region';
 import { TileMap, getTile } from '../world/tileMap';
 import { Direction, getAdjacentPosition } from './movement';
 
-export type EventType = 'message' | 'heal' | 'transition-test';
+export type EventType = 'message' | 'heal' | 'transition-test' | 'potion-pickup';
 export type EventActivation = 'enter' | 'interact';
 
 export interface EventDefinition {
@@ -94,6 +96,22 @@ export const executeEvent = (
             },
             title: event.title,
             message: `${event.message}\nHealth: ${before}/${playerVitals.maxHealth} -> ${playerVitals.currentHealth}/${playerVitals.maxHealth}`,
+            consumed: !event.repeatable,
+            ...(event.transition === undefined ? {} : { transition: event.transition })
+        };
+    }
+
+    if (event.type === 'potion-pickup') {
+        const inventory = addPotion(state.inventory, 1);
+
+        return {
+            state: {
+                ...state,
+                inventory,
+                events: { consumedEventIds }
+            },
+            title: event.title,
+            message: `${event.message}\nReceived: ${healingPotion.displayName}\nPotions: ${state.inventory.potionQuantity} -> ${inventory.potionQuantity}`,
             consumed: !event.repeatable,
             ...(event.transition === undefined ? {} : { transition: event.transition })
         };

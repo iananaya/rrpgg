@@ -21,7 +21,7 @@ Start the development server:
 npm run dev
 ```
 
-Move with Arrow keys or WASD. Interact with a faced tile by pressing `E`; dismiss event messages with Enter, Space, or Escape.
+Move with Arrow keys or WASD. Interact with a faced tile by pressing `E`; open inventory with `I`; dismiss event messages with Enter, Space, or Escape.
 
 Run tests:
 

@@ -2,6 +2,11 @@ import { Direction } from '../systems/movement';
 import { GridPosition } from '../world/grid';
 import { RegionId } from '../world/region';
 
+export interface PlayerInventory {
+    readonly equippedWeaponId: string;
+    readonly potionQuantity: number;
+}
+
 export interface PlayerVitals {
     readonly currentHealth: number;
     readonly maxHealth: number;
@@ -16,6 +21,7 @@ export interface RuntimeState {
     readonly playerPosition: GridPosition;
     readonly facing: Direction;
     readonly playerVitals: PlayerVitals;
+    readonly inventory: PlayerInventory;
     readonly events: EventRuntimeState;
 }
 
@@ -29,6 +35,10 @@ export const createInitialRuntimeState = (): RuntimeState => ({
     playerVitals: {
         currentHealth: 6,
         maxHealth: 10
+    },
+    inventory: {
+        equippedWeaponId: 'basic-sword',
+        potionQuantity: 0
     },
     events: {
         consumedEventIds: new Set()

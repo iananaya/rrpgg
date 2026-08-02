@@ -11,13 +11,10 @@ import {
 } from '../src/systems/events';
 
 const stateWithConsumed = (eventId: string): RuntimeState => ({
+    ...createInitialRuntimeState(),
     currentRegionId: 'town',
     playerPosition: { x: 2, y: 5 },
     facing: 'right',
-    playerVitals: {
-        currentHealth: 6,
-        maxHealth: 10
-    },
     events: {
         consumedEventIds: new Set([eventId])
     }
@@ -64,6 +61,20 @@ describe('event runtime behavior', () => {
         expect(second?.id).toBe('town-heal');
     });
 
+    it('picks up a one-time potion event', () => {
+        const event = findEventById(testEvents, 'wilderness-potion');
+
+        if (event === null) {
+            throw new Error('Expected wilderness-potion event.');
+        }
+
+        const result = executeEvent(event, createInitialRuntimeState());
+
+        expect(result.state.inventory.potionQuantity).toBe(1);
+        expect(result.state.events.consumedEventIds.has('wilderness-potion')).toBe(true);
+        expect(resolveEventForTile('wilderness-potion', testEvents, 'enter', result.state)).toBeNull();
+    });
+
     it('does not resolve an event with the wrong activation mode', () => {
         expect(resolveEventForTile('dungeon-warning', testEvents, 'enter', createInitialRuntimeState())).toBeNull();
         expect(resolveEventForTile('dungeon-warning', testEvents, 'interact', createInitialRuntimeState())?.type)
@@ -92,9 +103,11 @@ describe('event runtime behavior', () => {
 
     it('resolves event references from map tiles', () => {
         const messageTile = regions.wilderness.tileMap.tiles[2]?.[6];
+        const potionTile = regions.wilderness.tileMap.tiles[8]?.[9];
         const transitionTile = regions.town.tileMap.tiles[5]?.[14];
 
         expect(messageTile?.eventId).toBe('wilderness-warning');
+        expect(potionTile?.eventId).toBe('wilderness-potion');
         expect(transitionTile?.eventId).toBe('town-to-wilderness');
     });
 });

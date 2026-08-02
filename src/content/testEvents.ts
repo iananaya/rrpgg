@@ -44,6 +44,14 @@ export const testEvents: readonly EventDefinition[] = [
         message: 'The trail marker points toward an old dungeon.'
     },
     {
+        id: 'wilderness-potion',
+        type: 'potion-pickup',
+        activation: 'enter',
+        repeatable: false,
+        title: 'Found Supplies',
+        message: 'You find a useful potion beside the trail.'
+    },
+    {
         id: 'wilderness-to-dungeon',
         type: 'transition-test',
         activation: 'enter',
