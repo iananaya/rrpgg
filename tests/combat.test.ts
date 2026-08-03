@@ -4,6 +4,7 @@ import { trailSlime } from '../src/content/enemies';
 import { basicSword, healingPotion } from '../src/content/items';
 import { createInitialRuntimeState, RuntimeState } from '../src/state/runtimeState';
 import { clampHealth, createCombatState, pushCombatLog, resolveCombatAction } from '../src/systems/combat';
+import { clearCombatPresentationQueue, isActiveCombatRevealCallback, resolveCombatOutcomePresentation } from '../src/systems/combatPresentation';
 
 const injuredState = (health: number, potionQuantity = 0): RuntimeState => ({
     ...createInitialRuntimeState(),
@@ -32,7 +33,7 @@ describe('turn-based combat', () => {
         const combat = createCombatState('wilderness-battle', trailSlime);
         const result = resolveCombatAction('attack', injuredState(10), combat, trailSlime, basicSword, healingPotion);
 
-        expect(result.outcome).toBe('ongoing');
+        expect(result.outcome).toEqual({ type: 'continue' });
         expect(result.runtimeState.playerVitals.currentHealth).toBe(8);
     });
 
@@ -53,7 +54,7 @@ describe('turn-based combat', () => {
         };
         const result = resolveCombatAction('attack', injuredState(10), combat, trailSlime, basicSword, healingPotion);
 
-        expect(result.outcome).toBe('victory');
+        expect(result.outcome).toEqual({ type: 'enemy-defeated' });
         expect(result.combatState).toBeNull();
         expect(result.runtimeState.playerVitals.currentHealth).toBe(10);
     });
@@ -62,7 +63,7 @@ describe('turn-based combat', () => {
         const combat = createCombatState('wilderness-battle', trailSlime);
         const result = resolveCombatAction('attack', injuredState(2, 1), combat, trailSlime, basicSword, healingPotion);
 
-        expect(result.outcome).toBe('defeat');
+        expect(result.outcome).toEqual({ type: 'player-defeated' });
         expect(result.runtimeState.currentRegionId).toBe('town');
         expect(result.runtimeState.playerPosition).toEqual({ x: 2, y: 5 });
         expect(result.runtimeState.playerVitals.currentHealth).toBe(10);
@@ -73,7 +74,7 @@ describe('turn-based combat', () => {
         const combat = createCombatState('wilderness-battle', trailSlime);
         const result = resolveCombatAction('use-potion', injuredState(4, 1), combat, trailSlime, basicSword, healingPotion);
 
-        expect(result.outcome).toBe('ongoing');
+        expect(result.outcome).toEqual({ type: 'continue' });
         expect(result.runtimeState.inventory.potionQuantity).toBe(0);
         expect(result.runtimeState.playerVitals.currentHealth).toBe(6);
     });
@@ -92,18 +93,32 @@ describe('turn-based combat', () => {
         const combat = createCombatState('wilderness-battle', trailSlime);
         const result = resolveCombatAction('use-potion', injuredState(4, 0), combat, trailSlime, basicSword, healingPotion);
 
-        expect(result.outcome).toBe('ongoing');
+        expect(result.outcome).toEqual({ type: 'continue' });
         expect(result.effects.map((effect) => effect.type)).toEqual(['invalidPotion']);
         expect(result.runtimeState.playerVitals.currentHealth).toBe(4);
     });
 
-    it('flees without consuming the battle event', () => {
+    it('regular enemy flee returns explicit fled without consuming the battle event', () => {
         const combat = createCombatState('wilderness-battle', trailSlime);
         const result = resolveCombatAction('flee', injuredState(10), combat, trailSlime, basicSword, healingPotion);
 
-        expect(result.outcome).toBe('flee');
+        expect(result.outcome).toEqual({ type: 'fled' });
         expect(result.combatState).toBeNull();
         expect(result.runtimeState.events.consumedEventIds.has('wilderness-battle')).toBe(false);
+    });
+
+    it('flee preserves overworld state and inventory', () => {
+        const state = injuredState(7, 1);
+        const combat = createCombatState('wilderness-battle', trailSlime);
+        const result = resolveCombatAction('flee', state, combat, trailSlime, basicSword, healingPotion);
+
+        expect(result.runtimeState.playerVitals).toEqual(state.playerVitals);
+        expect(result.runtimeState.inventory).toEqual(state.inventory);
+        expect(result.runtimeState.currentRegionId).toBe(state.currentRegionId);
+        expect(result.runtimeState.playerPosition).toEqual(state.playerPosition);
+        expect(result.runtimeState.facing).toBe(state.facing);
+        expect(result.runtimeState.events.consumedEventIds.has('wilderness-battle')).toBe(false);
+        expect(result.runtimeState.run.adventureComplete).toBe(false);
     });
 
     it('consumes the battle event after victory', () => {
@@ -142,7 +157,7 @@ describe('turn-based combat', () => {
         };
         const result = resolveCombatAction('attack', injuredState(10), combat, cavernHeart, basicSword, healingPotion);
 
-        expect(result.outcome).toBe('adventure-victory');
+        expect(result.outcome).toEqual({ type: 'adventure-victory' });
         expect(result.runtimeState.run.adventureComplete).toBe(true);
         expect(result.runtimeState.events.consumedEventIds.has('boss-battle')).toBe(true);
     });
@@ -151,8 +166,66 @@ describe('turn-based combat', () => {
         const combat = createCombatState('boss-battle', cavernHeart, { canFlee: false, isBoss: true });
         const result = resolveCombatAction('flee', injuredState(10), combat, cavernHeart, basicSword, healingPotion);
 
-        expect(result.outcome).toBe('ongoing');
+        expect(result.outcome).toEqual({ type: 'continue' });
         expect(result.combatState).not.toBeNull();
         expect(result.runtimeState.events.consumedEventIds.has('boss-battle')).toBe(false);
+    });
+
+    it('re-entering combat after flee starts the enemy at full health', () => {
+        const firstCombat = createCombatState('wilderness-battle', trailSlime);
+        const fled = resolveCombatAction('flee', injuredState(10), firstCombat, trailSlime, basicSword, healingPotion);
+        const secondCombat = createCombatState('wilderness-battle', trailSlime);
+
+        expect(fled.outcome).toEqual({ type: 'fled' });
+        expect(secondCombat.enemyHealth).toBe(trailSlime.maxHealth);
+    });
+
+    it('maps fled presentation to combat close without a terminal panel', () => {
+        expect(resolveCombatOutcomePresentation({ type: 'fled' }, trailSlime.displayName)).toEqual({
+            closesCombat: true,
+            terminalPanel: 'none',
+            message: null
+        });
+    });
+
+    it('maps player defeat presentation to the defeat flow', () => {
+        expect(resolveCombatOutcomePresentation({ type: 'player-defeated' }, trailSlime.displayName).terminalPanel)
+            .toBe('defeat');
+    });
+
+    it('maps regular enemy defeat presentation without falling through to defeat', () => {
+        expect(resolveCombatOutcomePresentation({ type: 'enemy-defeated' }, trailSlime.displayName)).toEqual({
+            closesCombat: true,
+            terminalPanel: 'regular-victory-message',
+            message: 'Trail Slime is defeated.'
+        });
+    });
+
+    it('maps adventure victory presentation to the victory flow', () => {
+        expect(resolveCombatOutcomePresentation({ type: 'adventure-victory' }, cavernHeart.displayName).terminalPanel)
+            .toBe('adventure-victory');
+    });
+
+    it('maps continue presentation to an open combat overlay', () => {
+        expect(resolveCombatOutcomePresentation({ type: 'continue' }, trailSlime.displayName)).toEqual({
+            closesCombat: false,
+            terminalPanel: 'none',
+            message: null
+        });
+    });
+
+    it('clears combat presentation queue state after flee', () => {
+        expect(clearCombatPresentationQueue()).toEqual({
+            presentationState: 'inactive',
+            pendingEffects: [],
+            pendingLogMessages: [],
+            inputLocked: false
+        });
+    });
+
+    it('rejects stale reveal callbacks after combat has been closed', () => {
+        expect(isActiveCombatRevealCallback(1, 2, 'revealing-effects')).toBe(false);
+        expect(isActiveCombatRevealCallback(2, 2, 'inactive')).toBe(false);
+        expect(isActiveCombatRevealCallback(2, 2, 'revealing-effects')).toBe(true);
     });
 });

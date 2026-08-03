@@ -24,6 +24,7 @@ export interface RunState {
 }
 
 export interface RuntimeState {
+    readonly manifestId: string;
     readonly currentRegionId: RegionId;
     readonly playerPosition: GridPosition;
     readonly facing: Direction;
@@ -33,26 +34,37 @@ export interface RuntimeState {
     readonly run: RunState;
 }
 
-export const createInitialRuntimeState = (): RuntimeState => ({
-    currentRegionId: 'town',
-    playerPosition: {
+export interface InitialRuntimeOptions {
+    readonly currentRegionId?: RegionId;
+    readonly playerPosition?: GridPosition;
+    readonly facing?: Direction;
+    readonly equippedWeaponId?: string;
+}
+
+export const createInitialRuntimeState = (
+    manifestId = 'fixed-dev',
+    options: InitialRuntimeOptions = {}
+): RuntimeState => ({
+    manifestId,
+    currentRegionId: options.currentRegionId ?? 'town',
+    playerPosition: options.playerPosition ?? {
         x: 2,
         y: 5
     },
-    facing: 'right',
+    facing: options.facing ?? 'right',
     playerVitals: {
         currentHealth: 6,
         maxHealth: 10
     },
     inventory: {
-        equippedWeaponId: 'basic-sword',
+        equippedWeaponId: options.equippedWeaponId ?? 'basic-sword',
         potionQuantity: 0
     },
     events: {
         consumedEventIds: new Set()
     },
     run: {
-        visitedRegionIds: new Set(['town']),
+        visitedRegionIds: new Set([options.currentRegionId ?? 'town']),
         regularEnemiesDefeated: 0,
         potionsUsed: 0,
         adventureComplete: false

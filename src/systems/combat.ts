@@ -3,7 +3,12 @@ import { RuntimeState } from '../state/runtimeState';
 import { usePotion } from './inventory';
 
 export type CombatAction = 'attack' | 'use-potion' | 'flee';
-export type CombatOutcome = 'ongoing' | 'victory' | 'adventure-victory' | 'flee' | 'defeat';
+export type CombatOutcome =
+    | { readonly type: 'continue' }
+    | { readonly type: 'fled' }
+    | { readonly type: 'enemy-defeated' }
+    | { readonly type: 'player-defeated' }
+    | { readonly type: 'adventure-victory' };
 
 export interface CombatantArchetype {
     readonly id: string;
@@ -84,7 +89,7 @@ export const resolveCombatAction = (
                 return {
                     runtimeState,
                     combatState: nextCombatState,
-                    outcome: 'ongoing',
+                    outcome: { type: 'continue' },
                     effects: [{
                         type: 'flee',
                         message: 'You cannot flee this battle.',
@@ -97,7 +102,7 @@ export const resolveCombatAction = (
             return {
                 runtimeState,
                 combatState: null,
-                outcome: 'flee',
+                outcome: { type: 'fled' },
                 effects: [{
                     type: 'flee',
                     message: 'You escape the battle.',
@@ -154,7 +159,9 @@ const resolveAttack = (
         return {
             runtimeState: victoryState,
             combatState: null,
-            outcome: combatState.isBoss ? 'adventure-victory' : 'victory',
+            outcome: {
+                type: combatState.isBoss ? 'adventure-victory' : 'enemy-defeated'
+            },
             effects: [
                 attackEffect,
                 {
@@ -187,7 +194,7 @@ const resolvePotionTurn = (
         return {
             runtimeState,
             combatState: nextCombatState,
-            outcome: 'ongoing',
+            outcome: { type: 'continue' },
             effects: [{
                 type: 'invalidPotion',
                 message: potionResult.message,
@@ -255,7 +262,7 @@ const enemyCounterattack = (
         return {
             runtimeState: resetState,
             combatState: null,
-            outcome: 'defeat',
+            outcome: { type: 'player-defeated' },
             effects: [
                 ...previousEffects,
                 enemyEffect,
@@ -272,7 +279,7 @@ const enemyCounterattack = (
     return {
         runtimeState: damagedState,
         combatState: nextCombatState,
-        outcome: 'ongoing',
+        outcome: { type: 'continue' },
         effects: [
             ...previousEffects,
             enemyEffect

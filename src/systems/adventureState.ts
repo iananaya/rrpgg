@@ -1,4 +1,5 @@
 import { createInitialRuntimeState, RuntimeState } from '../state/runtimeState';
+import { AdventureManifest } from '../generation/adventureManifest';
 
 export interface RunSummary {
     readonly regionsVisited: readonly string[];
@@ -20,4 +21,15 @@ export const createRunSummary = (state: RuntimeState): RunSummary => ({
     maximumHealth: state.playerVitals.maxHealth
 });
 
-export const resetRuntimeState = (): RuntimeState => createInitialRuntimeState();
+export const resetRuntimeState = (manifest?: AdventureManifest): RuntimeState => {
+    if (manifest === undefined) {
+        return createInitialRuntimeState();
+    }
+
+    return createInitialRuntimeState(manifest.adventureId, {
+        currentRegionId: manifest.playerStart.regionId,
+        playerPosition: manifest.playerStart.position,
+        facing: manifest.playerStart.facing,
+        equippedWeaponId: manifest.selectedWeaponId
+    });
+};

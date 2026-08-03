@@ -1,4 +1,4 @@
-import { GameObjects, Input, Scene } from 'phaser';
+import { GameObjects, Input, Scene, Time } from 'phaser';
 import { MovementInput } from '../input/MovementInput';
 import { Direction, attemptMove } from '../../systems/movement';
 import { bossArchetypes } from '../../content/bosses';
@@ -7,11 +7,13 @@ import { fixedAdventure } from '../../content/fixedAdventure';
 import { healingPotion, potionArchetypes, weaponArchetypes } from '../../content/items';
 import { regions } from '../../content/regions';
 import { testEvents } from '../../content/testEvents';
+import { AdventureManifest, createGeneratedSeed, generateFixedAdventureManifest, normalizeSeedInput, validateAdventureManifest } from '../../generation/adventureManifest';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
 import { validateFixedAdventure } from '../../systems/adventureValidation';
 import { createRunSummary, resetRuntimeState } from '../../systems/adventureState';
 import { CombatAction, CombatEffect, CombatOutcome, CombatState, createCombatState, findEnemyById, resolveCombatAction } from '../../systems/combat';
+import { CombatPresentationState, isActiveCombatRevealCallback, resolveCombatOutcomePresentation } from '../../systems/combatPresentation';
 import { findPotionById, findWeaponById, usePotion } from '../../systems/inventory';
 import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
@@ -34,12 +36,16 @@ export class GameScene extends Scene {
     private restartKey: Input.Keyboard.Key | null = null;
     private dismissKeys: Input.Keyboard.Key[] = [];
     private usePotionKeys: Input.Keyboard.Key[] = [];
+    private activeManifest: AdventureManifest | null = null;
     private runtimeState: RuntimeState = createInitialRuntimeState();
     private combatState: CombatState | null = null;
     private queuedCombatEffects: CombatEffect[] = [];
     private queuedCombatOutcome: CombatOutcome | null = null;
     private queuedCombatEnemyName = '';
     private combatInputLocked = false;
+    private combatPresentationState: CombatPresentationState = 'inactive';
+    private combatSessionId = 0;
+    private combatEffectTimer: Time.TimerEvent | null = null;
     private regionLayer: GameObjects.Container | null = null;
     private playerBody: GameObjects.Rectangle | null = null;
     private facingMarker: GameObjects.Rectangle | null = null;
@@ -48,6 +54,7 @@ export class GameScene extends Scene {
     private inventoryPanel: GameObjects.Container | null = null;
     private combatPanel: GameObjects.Container | null = null;
     private victoryPanel: GameObjects.Container | null = null;
+    private titleOverlayElement: HTMLDivElement | null = null;
 
     constructor() {
         super('GameScene');
@@ -59,9 +66,6 @@ export class GameScene extends Scene {
         if (!validation.valid) {
             throw new Error(`Fixed adventure validation failed:\n${validation.errors.join('\n')}`);
         }
-
-        this.renderCurrentRegion();
-        this.createPlayer();
 
         if (this.input.keyboard === null) {
             throw new Error('Keyboard input is required for this prototype.');
@@ -83,12 +87,15 @@ export class GameScene extends Scene {
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ENTER),
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE)
         ];
-        this.createHud();
-        this.syncPlayerFromRuntimeState();
-        this.tryEventAt(this.runtimeState.playerPosition, 'enter');
+
+        this.showTitleScreen();
     }
 
     update(_time: number, _delta: number): void {
+        if (this.activeManifest === null) {
+            return;
+        }
+
         if (this.victoryPanel !== null) {
             this.consumeVictoryInput();
             return;
@@ -144,6 +151,103 @@ export class GameScene extends Scene {
         }
     }
 
+    private showTitleScreen(errorMessage = ''): void {
+        this.titleOverlayElement?.remove();
+
+        const parent = this.game.canvas.parentElement ?? document.body;
+        parent.style.position = 'relative';
+        const overlay = document.createElement('div');
+        overlay.style.position = 'absolute';
+        overlay.style.inset = '0';
+        overlay.style.display = 'flex';
+        overlay.style.alignItems = 'center';
+        overlay.style.justifyContent = 'center';
+        overlay.style.background = '#10151f';
+        overlay.style.color = '#ffffff';
+        overlay.style.fontFamily = 'Arial, sans-serif';
+        overlay.style.zIndex = '10';
+
+        const panel = document.createElement('div');
+        panel.style.width = '360px';
+        panel.style.display = 'grid';
+        panel.style.gap = '12px';
+
+        const title = document.createElement('h1');
+        title.textContent = 'Procedural Micro-RPG';
+        title.style.margin = '0';
+        title.style.fontSize = '28px';
+
+        const seedInput = document.createElement('input');
+        seedInput.placeholder = 'Optional seed';
+        seedInput.maxLength = 64;
+        seedInput.style.padding = '10px 12px';
+        seedInput.style.fontSize = '16px';
+
+        const button = document.createElement('button');
+        button.textContent = 'New Game';
+        button.style.padding = '10px 12px';
+        button.style.fontSize = '16px';
+        button.style.cursor = 'pointer';
+
+        const hint = document.createElement('p');
+        hint.textContent = 'Blank seed creates a new seed. Reusing a seed recreates the same manifest.';
+        hint.style.margin = '0';
+        hint.style.color = '#d8dde8';
+        hint.style.fontSize = '14px';
+
+        const error = document.createElement('p');
+        error.textContent = errorMessage;
+        error.style.margin = '0';
+        error.style.minHeight = '18px';
+        error.style.color = '#ff9f9f';
+        error.style.fontSize = '14px';
+
+        const start = (): void => {
+            this.startNewGame(seedInput.value);
+        };
+
+        button.addEventListener('click', start);
+        seedInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                start();
+            }
+        });
+
+        panel.append(title, seedInput, button, hint, error);
+        overlay.append(panel);
+        parent.append(overlay);
+        this.titleOverlayElement = overlay;
+        seedInput.focus();
+    }
+
+    private startNewGame(seedInput: string): void {
+        const trimmedSeed = seedInput.trim();
+        const seed = trimmedSeed.length === 0 ? createGeneratedSeed() : trimmedSeed;
+        const normalized = normalizeSeedInput(seed);
+
+        if (!normalized.valid || normalized.seed === null) {
+            this.showTitleScreen(normalized.error ?? 'Invalid seed.');
+            return;
+        }
+
+        const manifest = generateFixedAdventureManifest(normalized.seed);
+        const manifestValidation = validateAdventureManifest(manifest);
+
+        if (!manifestValidation.valid) {
+            throw new Error(`Adventure manifest validation failed:\n${manifestValidation.errors.join('\n')}`);
+        }
+
+        this.activeManifest = manifest;
+        this.runtimeState = resetRuntimeState(manifest);
+        this.titleOverlayElement?.remove();
+        this.titleOverlayElement = null;
+        this.renderCurrentRegion();
+        this.createPlayer();
+        this.createHud();
+        this.syncPlayerFromRuntimeState();
+        this.tryEventAt(this.runtimeState.playerPosition, 'enter');
+    }
+
     private renderCurrentRegion(): void {
         const region = this.getCurrentRegion();
         const roomOrigin = this.getRoomOrigin(region);
@@ -193,6 +297,8 @@ export class GameScene extends Scene {
     }
 
     private createPlayer(): void {
+        this.playerBody?.destroy();
+        this.facingMarker?.destroy();
         this.playerBody = this.add.rectangle(0, 0, TILE_SIZE - 8, TILE_SIZE - 8, 0xd9d36a)
             .setDepth(PLAYER_DEPTH);
         this.facingMarker = this.add.rectangle(0, 0, 8, 8, 0x2a2e38)
@@ -200,6 +306,7 @@ export class GameScene extends Scene {
     }
 
     private createHud(): void {
+        this.healthText?.destroy();
         this.healthText = this.add.text(24, 24, '', {
             fontFamily: 'Arial',
             fontSize: 18,
@@ -214,7 +321,8 @@ export class GameScene extends Scene {
         }
 
         const vitals = this.runtimeState.playerVitals;
-        this.healthText.setText(`${this.getCurrentRegion().displayName} | Health ${vitals.currentHealth}/${vitals.maxHealth} | Weapon ${this.getEquippedWeaponName()} | Potions ${this.runtimeState.inventory.potionQuantity} | Move: Arrows/WASD | E: Interact | I: Inventory`);
+        const seed = this.activeManifest?.seed ?? 'none';
+        this.healthText.setText(`${this.getCurrentRegionDisplayName()} | Health ${vitals.currentHealth}/${vitals.maxHealth} | Weapon ${this.getEquippedWeaponName()} | Potions ${this.runtimeState.inventory.potionQuantity} | Seed ${seed} | Move: Arrows/WASD | E: Interact | I: Inventory`);
     }
 
     private syncPlayerFromRuntimeState(): void {
@@ -348,10 +456,21 @@ export class GameScene extends Scene {
             canFlee: boss === null,
             isBoss: boss !== null
         });
+        this.queuedCombatEffects = [];
+        this.queuedCombatOutcome = null;
+        this.queuedCombatEnemyName = '';
+        this.combatInputLocked = false;
+        this.combatPresentationState = 'awaiting-player';
+        this.combatSessionId += 1;
+        this.cancelCombatEffectTimer();
         this.showCombatPanel();
     }
 
     private consumeCombatInput(): void {
+        if (this.combatPresentationState === 'revealing-effects') {
+            return;
+        }
+
         if (this.combatState === null) {
             this.closeCombatPanel();
             return;
@@ -398,11 +517,20 @@ export class GameScene extends Scene {
             weapon,
             healingPotion
         );
+
+        if (result.outcome.type === 'fled') {
+            this.runtimeState = result.runtimeState;
+            this.renderHud();
+            this.closeCombatPanel();
+            return;
+        }
+
         this.queuedCombatEffects = [...result.effects];
         this.queuedCombatOutcome = result.outcome;
         this.queuedCombatEnemyName = enemy.displayName;
         this.combatInputLocked = true;
-        this.revealNextCombatEffect();
+        this.combatPresentationState = 'revealing-effects';
+        this.revealNextCombatEffect(this.combatSessionId);
     }
 
     private showEventPanel(title: string, message: string): void {
@@ -521,19 +649,31 @@ export class GameScene extends Scene {
     }
 
     private closeCombatPanel(): void {
+        this.combatSessionId += 1;
+        this.cancelCombatEffectTimer();
         this.combatPanel?.destroy();
         this.combatPanel = null;
         this.combatState = null;
         this.queuedCombatEffects = [];
         this.queuedCombatOutcome = null;
         this.combatInputLocked = false;
+        this.combatPresentationState = 'inactive';
     }
 
-    private revealNextCombatEffect(): void {
+    private cancelCombatEffectTimer(): void {
+        this.combatEffectTimer?.remove(false);
+        this.combatEffectTimer = null;
+    }
+
+    private revealNextCombatEffect(sessionId: number): void {
+        if (!isActiveCombatRevealCallback(sessionId, this.combatSessionId, this.combatPresentationState)) {
+            return;
+        }
+
         const effect = this.queuedCombatEffects.shift();
 
         if (effect === undefined) {
-            this.finishCombatQueue();
+            this.finishCombatQueue(sessionId);
             return;
         }
 
@@ -545,44 +685,55 @@ export class GameScene extends Scene {
             this.showCombatPanel();
         }
 
-        this.time.delayedCall(COMBAT_EFFECT_DELAY_MS, () => {
-            this.revealNextCombatEffect();
+        this.combatEffectTimer = this.time.delayedCall(COMBAT_EFFECT_DELAY_MS, () => {
+            this.combatEffectTimer = null;
+            this.revealNextCombatEffect(sessionId);
         });
     }
 
-    private finishCombatQueue(): void {
+    private finishCombatQueue(sessionId: number): void {
+        if (!isActiveCombatRevealCallback(sessionId, this.combatSessionId, this.combatPresentationState)) {
+            return;
+        }
+
         const outcome = this.queuedCombatOutcome;
         const enemyName = this.queuedCombatEnemyName;
 
+        if (outcome === null) {
+            this.closeCombatPanel();
+            return;
+        }
+
+        const presentation = resolveCombatOutcomePresentation(outcome, enemyName);
         this.queuedCombatOutcome = null;
         this.queuedCombatEnemyName = '';
 
-        if (outcome === 'ongoing') {
+        if (!presentation.closesCombat) {
             this.combatInputLocked = false;
+            this.combatPresentationState = 'awaiting-player';
             return;
         }
 
         this.closeCombatPanel();
 
-        if (outcome === 'victory') {
-            this.showEventPanel('Victory', `${enemyName} is defeated.`);
+        if (presentation.terminalPanel === 'none') {
             return;
         }
 
-        if (outcome === 'adventure-victory') {
+        if (presentation.terminalPanel === 'regular-victory-message') {
+            this.showEventPanel('Victory', presentation.message ?? `${enemyName} is defeated.`);
+            return;
+        }
+
+        if (presentation.terminalPanel === 'adventure-victory') {
             this.showVictoryPanel();
-            return;
-        }
-
-        if (outcome === 'flee') {
-            this.showEventPanel('Fled', 'You escape the battle.');
             return;
         }
 
         this.renderCurrentRegion();
         this.syncPlayerFromRuntimeState();
         this.renderHud();
-        this.showEventPanel('Defeat', 'You wake up back in town. Your inventory persists.');
+        this.showEventPanel('Defeat', presentation.message ?? 'You wake up back in town. Your inventory persists.');
     }
 
     private showVictoryPanel(): void {
@@ -601,7 +752,7 @@ export class GameScene extends Scene {
             `Regular enemies defeated: ${runSummary.regularEnemiesDefeated}`,
             `Potions used: ${runSummary.potionsUsed}`,
             `Remaining health: ${runSummary.remainingHealth}/${runSummary.maximumHealth}`,
-            'Press R to restart the fixed adventure.'
+            'Press R to restart the same seeded adventure.'
         ];
         const background = this.add.rectangle(0, 0, width, height, 0x10151f, 0.98)
             .setStrokeStyle(2, 0xd9d36a);
@@ -633,6 +784,10 @@ export class GameScene extends Scene {
     }
 
     private restartAdventure(): void {
+        if (this.activeManifest === null) {
+            return;
+        }
+
         this.eventPanel?.destroy();
         this.inventoryPanel?.destroy();
         this.combatPanel?.destroy();
@@ -645,7 +800,10 @@ export class GameScene extends Scene {
         this.queuedCombatEffects = [];
         this.queuedCombatOutcome = null;
         this.combatInputLocked = false;
-        this.runtimeState = resetRuntimeState();
+        this.combatPresentationState = 'inactive';
+        this.combatSessionId += 1;
+        this.cancelCombatEffectTimer();
+        this.runtimeState = resetRuntimeState(this.activeManifest);
         this.renderCurrentRegion();
         this.syncPlayerFromRuntimeState();
         this.renderHud();
@@ -663,6 +821,11 @@ export class GameScene extends Scene {
         }
 
         return region;
+    }
+
+    private getCurrentRegionDisplayName(): string {
+        return this.activeManifest?.regions[this.runtimeState.currentRegionId].displayName
+            ?? this.getCurrentRegion().displayName;
     }
 
     private getRoomOrigin(region: RegionDefinition): PixelPosition {

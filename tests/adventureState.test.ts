@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createInitialRuntimeState } from '../src/state/runtimeState';
 import { createRunSummary, isAdventureComplete, resetRuntimeState } from '../src/systems/adventureState';
+import { generateFixedAdventureManifest } from '../src/generation/adventureManifest';
 
 describe('adventure state', () => {
     it('activates victory state', () => {
@@ -41,5 +42,16 @@ describe('adventure state', () => {
 
     it('resets runtime state completely', () => {
         expect(resetRuntimeState()).toEqual(createInitialRuntimeState());
+    });
+
+    it('resets runtime state from the same adventure manifest', () => {
+        const manifest = generateFixedAdventureManifest('restart-seed');
+
+        expect(resetRuntimeState(manifest)).toEqual(createInitialRuntimeState(manifest.adventureId, {
+            currentRegionId: manifest.playerStart.regionId,
+            playerPosition: manifest.playerStart.position,
+            facing: manifest.playerStart.facing,
+            equippedWeaponId: manifest.selectedWeaponId
+        }));
     });
 });
