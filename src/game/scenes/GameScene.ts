@@ -6,15 +6,15 @@ import { enemyArchetypes } from '../../content/enemies';
 import { healingPotion, potionArchetypes, weaponArchetypes } from '../../content/items';
 import { regions } from '../../content/regions';
 import { testEvents } from '../../content/testEvents';
-import { AdventureManifest, createGeneratedSeed, normalizeSeedInput } from '../../generation/adventureManifest';
-import { generateAdventure, GenerationIssue, GeneratedAdventureDefinition } from '../../generation/adventurePipeline';
+import { AdventureManifest } from '../../generation/adventureManifest';
+import { GenerationIssue, GeneratedAdventureDefinition } from '../../generation/adventurePipeline';
 import { renderDungeonAscii } from '../../generation/dungeonGenerator';
 import { renderWildernessAscii } from '../../generation/wildernessGenerator';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
-import { createRunSummary, resetRuntimeState } from '../../systems/adventureState';
 import { CombatAction, CombatEffect, CombatOutcome, CombatState, createCombatState, findEnemyById, resolveCombatAction } from '../../systems/combat';
 import { CombatPresentationState, isActiveCombatRevealCallback, resolveCombatOutcomePresentation } from '../../systems/combatPresentation';
+import { ActiveGameRun, StartGameResult, createVictoryRunSummary, formatElapsedTime, parseUrlSeed, replaySameSeed, startGeneratedGame, startNewSeedGame } from '../../systems/gameFlow';
 import { findPotionById, findWeaponById, usePotion } from '../../systems/inventory';
 import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
@@ -35,8 +35,11 @@ export class GameScene extends Scene {
     private combatPotionKey: Input.Keyboard.Key | null = null;
     private fleeKey: Input.Keyboard.Key | null = null;
     private restartKey: Input.Keyboard.Key | null = null;
+    private newAdventureKey: Input.Keyboard.Key | null = null;
+    private titleKey: Input.Keyboard.Key | null = null;
     private dismissKeys: Input.Keyboard.Key[] = [];
     private usePotionKeys: Input.Keyboard.Key[] = [];
+    private activeRun: ActiveGameRun | null = null;
     private activeManifest: AdventureManifest | null = null;
     private activeAdventure: GeneratedAdventureDefinition | null = null;
     private activeRegions: RegionRegistry = regions;
@@ -58,6 +61,7 @@ export class GameScene extends Scene {
     private combatPanel: GameObjects.Container | null = null;
     private victoryPanel: GameObjects.Container | null = null;
     private titleOverlayElement: HTMLDivElement | null = null;
+    private generationOverlayElement: HTMLDivElement | null = null;
 
     constructor() {
         super('GameScene');
@@ -75,6 +79,8 @@ export class GameScene extends Scene {
         this.combatPotionKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.P);
         this.fleeKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.F);
         this.restartKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.R);
+        this.newAdventureKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.N);
+        this.titleKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.T);
         this.dismissKeys = [
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ENTER),
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE),
@@ -85,7 +91,7 @@ export class GameScene extends Scene {
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE)
         ];
 
-        this.showTitleScreen();
+        this.showTitleScreen('', parseUrlSeed(window.location.search) ?? '');
     }
 
     update(_time: number, _delta: number): void {
@@ -148,8 +154,11 @@ export class GameScene extends Scene {
         }
     }
 
-    private showTitleScreen(errorMessage = ''): void {
+    private showTitleScreen(errorMessage = '', seedValue = ''): void {
+        this.clearActiveRunPresentation();
         this.titleOverlayElement?.remove();
+        this.generationOverlayElement?.remove();
+        this.generationOverlayElement = null;
 
         const parent = this.game.canvas.parentElement ?? document.body;
         parent.style.position = 'relative';
@@ -176,6 +185,7 @@ export class GameScene extends Scene {
 
         const seedInput = document.createElement('input');
         seedInput.placeholder = 'Optional seed';
+        seedInput.value = seedValue;
         seedInput.maxLength = 64;
         seedInput.style.padding = '10px 12px';
         seedInput.style.fontSize = '16px';
@@ -201,7 +211,7 @@ export class GameScene extends Scene {
         error.style.whiteSpace = 'pre-wrap';
 
         const start = (): void => {
-            this.startNewGame(seedInput.value);
+            this.requestNewGame(seedInput.value);
         };
 
         button.addEventListener('click', start);
@@ -218,38 +228,51 @@ export class GameScene extends Scene {
         seedInput.focus();
     }
 
+    private requestNewGame(seedInput: string): void {
+        this.showGenerationStatus(seedInput.trim().length === 0 ? 'new seed' : seedInput.trim());
+
+        window.setTimeout(() => {
+            this.startNewGame(seedInput);
+        }, 0);
+    }
+
     private startNewGame(seedInput: string): void {
-        const trimmedSeed = seedInput.trim();
-        const seed = trimmedSeed.length === 0 ? createGeneratedSeed() : trimmedSeed;
-        const normalized = normalizeSeedInput(seed);
+        try {
+            this.handleStartGameResult(startGeneratedGame(seedInput, Date.now()));
+        } catch (error) {
+            this.showTitleScreen(`Adventure generation failed unexpectedly.\n${error instanceof Error ? error.message : String(error)}`, seedInput);
+        }
+    }
 
-        if (!normalized.valid || normalized.seed === null) {
-            this.showTitleScreen(normalized.error ?? 'Invalid seed.');
+    private handleStartGameResult(result: StartGameResult): void {
+        if (!result.ok) {
+            this.showGenerationFailureScreen(result.seed, result.friendlyMessage, result.diagnostics);
             return;
         }
 
-        const generation = generateAdventure(normalized.seed);
+        this.activateRun(result.run);
+    }
 
-        if (!generation.ok) {
-            this.showGenerationFailureScreen(generation.issues);
-            return;
-        }
-
-        this.activeAdventure = generation.adventure;
-        this.activeManifest = generation.adventure.manifest;
-        this.activeRegions = generation.adventure.regions;
-        this.runtimeState = resetRuntimeState(generation.adventure.manifest);
+    private activateRun(run: ActiveGameRun): void {
+        this.clearActiveRunPresentation();
+        this.activeRun = run;
+        this.activeAdventure = run.adventure;
+        this.activeManifest = run.adventure.manifest;
+        this.activeRegions = run.adventure.regions;
+        this.runtimeState = run.runtimeState;
 
         if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('debugWilderness')) {
-            console.info(renderWildernessAscii(generation.adventure.wilderness));
+            console.info(renderWildernessAscii(run.adventure.wilderness));
         }
 
         if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('debugDungeon')) {
-            console.info(renderDungeonAscii(generation.adventure.dungeon));
+            console.info(renderDungeonAscii(run.adventure.dungeon));
         }
 
         this.titleOverlayElement?.remove();
         this.titleOverlayElement = null;
+        this.generationOverlayElement?.remove();
+        this.generationOverlayElement = null;
         this.renderCurrentRegion();
         this.createPlayer();
         this.createHud();
@@ -257,8 +280,30 @@ export class GameScene extends Scene {
         this.tryEventAt(this.runtimeState.playerPosition, 'enter');
     }
 
-    private showGenerationFailureScreen(issues: readonly GenerationIssue[]): void {
-        const summary = issues.slice(0, 6).map((issue) => {
+    private showGenerationStatus(seedLabel: string): void {
+        this.titleOverlayElement?.remove();
+        this.titleOverlayElement = null;
+        this.generationOverlayElement?.remove();
+
+        const parent = this.game.canvas.parentElement ?? document.body;
+        parent.style.position = 'relative';
+        const overlay = document.createElement('div');
+        overlay.style.position = 'absolute';
+        overlay.style.inset = '0';
+        overlay.style.display = 'flex';
+        overlay.style.alignItems = 'center';
+        overlay.style.justifyContent = 'center';
+        overlay.style.background = '#10151f';
+        overlay.style.color = '#ffffff';
+        overlay.style.fontFamily = 'Arial, sans-serif';
+        overlay.style.zIndex = '10';
+        overlay.textContent = `Generating and validating adventure (${seedLabel})...`;
+        parent.append(overlay);
+        this.generationOverlayElement = overlay;
+    }
+
+    private showGenerationFailureScreen(seed: string, friendlyMessage: string, issues: readonly GenerationIssue[]): void {
+        const diagnostics = issues.slice(0, 6).map((issue) => {
             const location = [
                 issue.regionId,
                 issue.coordinate === undefined ? null : `(${issue.coordinate.x},${issue.coordinate.y})`,
@@ -267,8 +312,11 @@ export class GameScene extends Scene {
 
             return `${issue.stage}/${issue.rule}${location.length === 0 ? '' : ` ${location}`}: ${issue.message}`;
         }).join('\n');
+        const message = import.meta.env.DEV && diagnostics.length > 0
+            ? `${friendlyMessage}\nSeed: ${seed}\n\nDiagnostics:\n${diagnostics}`
+            : `${friendlyMessage}\nSeed: ${seed}`;
 
-        this.showTitleScreen(summary.length === 0 ? 'Adventure generation failed.' : summary);
+        this.showTitleScreen(message, seed);
     }
 
     private renderCurrentRegion(): void {
@@ -404,7 +452,14 @@ export class GameScene extends Scene {
             return;
         }
 
-        const result = usePotion(this.runtimeState.inventory, this.runtimeState.playerVitals, healingPotion);
+        const potion = this.getSelectedPotion();
+
+        if (potion === null) {
+            this.showInventoryPanel('Potion content could not be resolved.');
+            return;
+        }
+
+        const result = usePotion(this.runtimeState.inventory, this.runtimeState.playerVitals, potion);
         this.runtimeState = {
             ...this.runtimeState,
             inventory: result.inventory,
@@ -426,7 +481,7 @@ export class GameScene extends Scene {
     private tryEventAt(position: GridPosition, activation: EventActivation): void {
         const event = resolveEventForTile(
             getTileEventId(this.getCurrentRegion().tileMap, position),
-            this.activeAdventure?.adventure.events ?? testEvents,
+            this.getActiveEvents(),
             activation,
             this.runtimeState
         );
@@ -467,8 +522,8 @@ export class GameScene extends Scene {
             return;
         }
 
-        const boss = findEnemyById(bossArchetypes, enemyId);
-        const enemy = boss ?? findEnemyById(enemyArchetypes, enemyId);
+        const boss = findEnemyById(this.getActiveBosses(), enemyId);
+        const enemy = boss ?? findEnemyById(this.getActiveEnemies(), enemyId);
 
         if (enemy === null) {
             this.showEventPanel('Battle Error', `Unknown enemy: ${enemyId}`);
@@ -523,10 +578,11 @@ export class GameScene extends Scene {
             return;
         }
 
-        const enemy = findEnemyById([...enemyArchetypes, ...bossArchetypes], this.combatState.enemyId);
-        const weapon = findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId);
+        const enemy = findEnemyById([...this.getActiveEnemies(), ...this.getActiveBosses()], this.combatState.enemyId);
+        const weapon = findWeaponById(this.getActiveWeapons(), this.runtimeState.inventory.equippedWeaponId);
+        const potion = this.getSelectedPotion();
 
-        if (enemy === null || weapon === null) {
+        if (enemy === null || weapon === null || potion === null) {
             this.closeCombatPanel();
             this.showEventPanel('Combat Error', 'Combat content could not be resolved.');
             return;
@@ -538,7 +594,7 @@ export class GameScene extends Scene {
             this.combatState,
             enemy,
             weapon,
-            healingPotion
+            potion
         );
 
         if (result.outcome.type === 'fled') {
@@ -591,8 +647,8 @@ export class GameScene extends Scene {
         const height = 180;
         const x = 512;
         const y = 584;
-        const weapon = findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId);
-        const potion = findPotionById(potionArchetypes, healingPotion.id);
+        const weapon = findWeaponById(this.getActiveWeapons(), this.runtimeState.inventory.equippedWeaponId);
+        const potion = this.getSelectedPotion();
         const vitals = this.runtimeState.playerVitals;
         const lines = [
             `Weapon: ${weapon?.displayName ?? 'Unknown weapon'}${weapon === null ? '' : ` (${weapon.baseDamage} ${weapon.damageType})`}`,
@@ -635,8 +691,8 @@ export class GameScene extends Scene {
             return;
         }
 
-        const enemy = findEnemyById([...enemyArchetypes, ...bossArchetypes], this.combatState.enemyId);
-        const weapon = findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId);
+        const enemy = findEnemyById([...this.getActiveEnemies(), ...this.getActiveBosses()], this.combatState.enemyId);
+        const weapon = findWeaponById(this.getActiveWeapons(), this.runtimeState.inventory.equippedWeaponId);
         const width = 640;
         const height = 230;
         const x = 512;
@@ -764,18 +820,30 @@ export class GameScene extends Scene {
         this.eventPanel?.destroy();
         this.eventPanel = null;
 
-        const width = 650;
-        const height = 260;
+        const width = 700;
+        const height = 330;
         const x = 512;
-        const y = 520;
-        const runSummary = createRunSummary(this.runtimeState);
+        const y = 500;
+        const runSummary = this.activeRun === null
+            ? createVictoryRunSummary({
+                seed: this.activeManifest?.seed ?? 'unknown',
+                adventure: this.activeAdventure as GeneratedAdventureDefinition,
+                runtimeState: this.runtimeState,
+                startedAtMs: Date.now()
+            }, this.runtimeState, Date.now())
+            : createVictoryRunSummary(this.activeRun, this.runtimeState, Date.now());
         const summary = [
             'Adventure Complete',
+            `Seed: ${runSummary.seed ?? 'unknown'}`,
+            `Title: ${runSummary.adventureTitle ?? 'Unknown Adventure'}`,
             `Regions visited: ${runSummary.regionsVisited.join(', ')}`,
-            `Regular enemies defeated: ${runSummary.regularEnemiesDefeated}`,
+            `Enemy victories: ${runSummary.regularEnemiesDefeated}`,
+            `Boss victory: ${runSummary.bossVictory ? 'yes' : 'no'}`,
+            `Potions collected: ${runSummary.potionsCollected}`,
             `Potions used: ${runSummary.potionsUsed}`,
-            `Remaining health: ${runSummary.remainingHealth}/${runSummary.maximumHealth}`,
-            'Press R to restart the same seeded adventure.'
+            `Final health: ${runSummary.remainingHealth}/${runSummary.maximumHealth}`,
+            `Elapsed: ${formatElapsedTime(runSummary.elapsedMilliseconds ?? 0)}`,
+            'R: Replay same seed | N: New adventure | T: Title'
         ];
         const background = this.add.rectangle(0, 0, width, height, 0x10151f, 0.98)
             .setStrokeStyle(2, 0xd9d36a);
@@ -799,26 +867,57 @@ export class GameScene extends Scene {
     }
 
     private consumeVictoryInput(): void {
-        if (this.restartKey === null || !Input.Keyboard.JustDown(this.restartKey)) {
+        if (this.restartKey !== null && Input.Keyboard.JustDown(this.restartKey)) {
+            this.replayCurrentSeed();
             return;
         }
 
-        this.restartAdventure();
+        if (this.newAdventureKey !== null && Input.Keyboard.JustDown(this.newAdventureKey)) {
+            this.generateNewAdventureFromVictory();
+            return;
+        }
+
+        if (this.titleKey !== null && Input.Keyboard.JustDown(this.titleKey)) {
+            this.returnToTitle();
+        }
     }
 
-    private restartAdventure(): void {
-        if (this.activeManifest === null) {
+    private replayCurrentSeed(): void {
+        if (this.activeRun === null) {
             return;
         }
 
+        this.handleStartGameResult(replaySameSeed(this.activeRun, Date.now()));
+    }
+
+    private generateNewAdventureFromVictory(): void {
+        this.showGenerationStatus('new seed');
+        window.setTimeout(() => {
+            this.handleStartGameResult(startNewSeedGame(Date.now()));
+        }, 0);
+    }
+
+    private returnToTitle(): void {
+        this.showTitleScreen();
+    }
+
+    private clearActiveRunPresentation(): void {
         this.eventPanel?.destroy();
         this.inventoryPanel?.destroy();
         this.combatPanel?.destroy();
         this.victoryPanel?.destroy();
+        this.regionLayer?.destroy();
+        this.playerBody?.destroy();
+        this.facingMarker?.destroy();
+        this.healthText?.destroy();
         this.eventPanel = null;
         this.inventoryPanel = null;
         this.combatPanel = null;
         this.victoryPanel = null;
+        this.regionLayer = null;
+        this.playerBody = null;
+        this.facingMarker = null;
+        this.healthText = null;
         this.combatState = null;
         this.queuedCombatEffects = [];
         this.queuedCombatOutcome = null;
@@ -826,14 +925,15 @@ export class GameScene extends Scene {
         this.combatPresentationState = 'inactive';
         this.combatSessionId += 1;
         this.cancelCombatEffectTimer();
-        this.runtimeState = resetRuntimeState(this.activeManifest);
-        this.renderCurrentRegion();
-        this.syncPlayerFromRuntimeState();
-        this.renderHud();
+        this.activeRun = null;
+        this.activeManifest = null;
+        this.activeAdventure = null;
+        this.activeRegions = regions;
+        this.runtimeState = createInitialRuntimeState();
     }
 
     private getEquippedWeaponName(): string {
-        return findWeaponById(weaponArchetypes, this.runtimeState.inventory.equippedWeaponId)?.displayName ?? 'Unknown';
+        return findWeaponById(this.getActiveWeapons(), this.runtimeState.inventory.equippedWeaponId)?.displayName ?? 'Unknown';
     }
 
     private getCurrentRegion(): RegionDefinition {
@@ -849,6 +949,31 @@ export class GameScene extends Scene {
     private getCurrentRegionDisplayName(): string {
         return this.activeManifest?.regions[this.runtimeState.currentRegionId].displayName
             ?? this.getCurrentRegion().displayName;
+    }
+
+    private getActiveEvents() {
+        return this.activeAdventure?.adventure.events ?? testEvents;
+    }
+
+    private getActiveEnemies() {
+        return this.activeAdventure?.adventure.enemies ?? enemyArchetypes;
+    }
+
+    private getActiveBosses() {
+        return this.activeAdventure?.adventure.bosses ?? bossArchetypes;
+    }
+
+    private getActiveWeapons() {
+        return this.activeAdventure?.adventure.weapons ?? weaponArchetypes;
+    }
+
+    private getActivePotions() {
+        return this.activeAdventure?.adventure.potions ?? potionArchetypes;
+    }
+
+    private getSelectedPotion() {
+        const potionId = this.activeManifest?.selectedPotionId ?? healingPotion.id;
+        return findPotionById(this.getActivePotions(), potionId);
     }
 
     private getRoomOrigin(region: RegionDefinition): PixelPosition {

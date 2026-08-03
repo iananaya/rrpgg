@@ -109,7 +109,11 @@ export const executeEvent = (
             state: {
                 ...state,
                 inventory,
-                events: { consumedEventIds }
+                events: { consumedEventIds },
+                run: {
+                    ...state.run,
+                    potionsCollected: state.run.potionsCollected + 1
+                }
             },
             title: event.title,
             message: `${event.message}\nReceived: ${healingPotion.displayName}\nPotions: ${state.inventory.potionQuantity} -> ${inventory.potionQuantity}`,

@@ -21,7 +21,7 @@ Start the development server:
 npm run dev
 ```
 
-Start a new game from the title screen with an optional seed; leaving the seed blank creates a new seed. Move with Arrow keys or WASD. Interact with a faced tile by pressing `E`; open inventory with `I`; dismiss event messages with Enter, Space, or Escape. In combat, use `A` to attack, `P` to use a potion, and `F` to flee when available. If defeated, the player returns to town with health restored and inventory preserved. After defeating the boss, press `R` on the victory screen to restart the same seeded adventure.
+Start a new game from the title screen with an optional seed; leaving the seed blank creates a new seed. For testing, `?seed=example-seed` pre-fills the seed field. Move with Arrow keys or WASD. Interact with a faced tile by pressing `E`; open inventory with `I`; dismiss event messages with Enter, Space, or Escape. In combat, use `A` to attack, `P` to use a potion, and `F` to flee when available. If defeated, the player returns to town with health restored and inventory preserved. After defeating the boss, use `R` to replay the same seed, `N` to generate a new adventure, or `T` to return to title.
 
 Run tests:
 

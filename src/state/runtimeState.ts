@@ -19,6 +19,7 @@ export interface EventRuntimeState {
 export interface RunState {
     readonly visitedRegionIds: ReadonlySet<RegionId>;
     readonly regularEnemiesDefeated: number;
+    readonly potionsCollected: number;
     readonly potionsUsed: number;
     readonly adventureComplete: boolean;
 }
@@ -66,6 +67,7 @@ export const createInitialRuntimeState = (
     run: {
         visitedRegionIds: new Set([options.currentRegionId ?? 'town']),
         regularEnemiesDefeated: 0,
+        potionsCollected: 0,
         potionsUsed: 0,
         adventureComplete: false
     }

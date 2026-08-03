@@ -26,6 +26,7 @@ describe('adventure state', () => {
             run: {
                 visitedRegionIds: new Set(['town', 'wilderness', 'dungeon', 'boss-room'] as const),
                 regularEnemiesDefeated: 1,
+                potionsCollected: 2,
                 potionsUsed: 2,
                 adventureComplete: true
             }
@@ -34,6 +35,8 @@ describe('adventure state', () => {
         expect(createRunSummary(state)).toEqual({
             regionsVisited: ['town', 'wilderness', 'dungeon', 'boss-room'],
             regularEnemiesDefeated: 1,
+            bossVictory: true,
+            potionsCollected: 2,
             potionsUsed: 2,
             remainingHealth: 7,
             maximumHealth: 10
