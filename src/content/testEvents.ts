@@ -95,6 +95,14 @@ export const testEvents: readonly EventDefinition[] = [
         message: 'A warning is carved into the stone: something waits ahead.'
     },
     {
+        id: 'dungeon-potion',
+        type: 'potion-pickup',
+        activation: 'enter',
+        repeatable: false,
+        title: 'Dusty Cache',
+        message: 'You find a potion tucked behind a loose stone.'
+    },
+    {
         id: 'dungeon-to-boss',
         type: 'transition-test',
         activation: 'enter',

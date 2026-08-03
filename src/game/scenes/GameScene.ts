@@ -6,12 +6,12 @@ import { enemyArchetypes } from '../../content/enemies';
 import { healingPotion, potionArchetypes, weaponArchetypes } from '../../content/items';
 import { regions } from '../../content/regions';
 import { testEvents } from '../../content/testEvents';
-import { buildAdventureFromManifest } from '../../generation/adventureBuilder';
-import { AdventureManifest, createGeneratedSeed, generateFixedAdventureManifest, normalizeSeedInput, validateAdventureManifest } from '../../generation/adventureManifest';
+import { AdventureManifest, createGeneratedSeed, normalizeSeedInput } from '../../generation/adventureManifest';
+import { generateAdventure, GenerationIssue, GeneratedAdventureDefinition } from '../../generation/adventurePipeline';
+import { renderDungeonAscii } from '../../generation/dungeonGenerator';
 import { renderWildernessAscii } from '../../generation/wildernessGenerator';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
-import { validateFixedAdventure } from '../../systems/adventureValidation';
 import { createRunSummary, resetRuntimeState } from '../../systems/adventureState';
 import { CombatAction, CombatEffect, CombatOutcome, CombatState, createCombatState, findEnemyById, resolveCombatAction } from '../../systems/combat';
 import { CombatPresentationState, isActiveCombatRevealCallback, resolveCombatOutcomePresentation } from '../../systems/combatPresentation';
@@ -38,6 +38,7 @@ export class GameScene extends Scene {
     private dismissKeys: Input.Keyboard.Key[] = [];
     private usePotionKeys: Input.Keyboard.Key[] = [];
     private activeManifest: AdventureManifest | null = null;
+    private activeAdventure: GeneratedAdventureDefinition | null = null;
     private activeRegions: RegionRegistry = regions;
     private runtimeState: RuntimeState = createInitialRuntimeState();
     private combatState: CombatState | null = null;
@@ -197,6 +198,7 @@ export class GameScene extends Scene {
         error.style.minHeight = '18px';
         error.style.color = '#ff9f9f';
         error.style.fontSize = '14px';
+        error.style.whiteSpace = 'pre-wrap';
 
         const start = (): void => {
             this.startNewGame(seedInput.value);
@@ -226,25 +228,24 @@ export class GameScene extends Scene {
             return;
         }
 
-        const manifest = generateFixedAdventureManifest(normalized.seed);
-        const manifestValidation = validateAdventureManifest(manifest);
-        const generatedAdventure = buildAdventureFromManifest(manifest);
-        const adventureValidation = validateFixedAdventure(generatedAdventure.adventure);
+        const generation = generateAdventure(normalized.seed);
 
-        if (!manifestValidation.valid) {
-            throw new Error(`Adventure manifest validation failed:\n${manifestValidation.errors.join('\n')}`);
+        if (!generation.ok) {
+            this.showGenerationFailureScreen(generation.issues);
+            return;
         }
 
-        if (!adventureValidation.valid) {
-            throw new Error(`Generated adventure validation failed:\n${adventureValidation.errors.join('\n')}`);
-        }
-
-        this.activeManifest = manifest;
-        this.activeRegions = generatedAdventure.regions;
-        this.runtimeState = resetRuntimeState(manifest);
+        this.activeAdventure = generation.adventure;
+        this.activeManifest = generation.adventure.manifest;
+        this.activeRegions = generation.adventure.regions;
+        this.runtimeState = resetRuntimeState(generation.adventure.manifest);
 
         if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('debugWilderness')) {
-            console.info(renderWildernessAscii(generatedAdventure.wilderness));
+            console.info(renderWildernessAscii(generation.adventure.wilderness));
+        }
+
+        if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('debugDungeon')) {
+            console.info(renderDungeonAscii(generation.adventure.dungeon));
         }
 
         this.titleOverlayElement?.remove();
@@ -254,6 +255,20 @@ export class GameScene extends Scene {
         this.createHud();
         this.syncPlayerFromRuntimeState();
         this.tryEventAt(this.runtimeState.playerPosition, 'enter');
+    }
+
+    private showGenerationFailureScreen(issues: readonly GenerationIssue[]): void {
+        const summary = issues.slice(0, 6).map((issue) => {
+            const location = [
+                issue.regionId,
+                issue.coordinate === undefined ? null : `(${issue.coordinate.x},${issue.coordinate.y})`,
+                issue.id
+            ].filter((value) => value !== null && value !== undefined).join(' ');
+
+            return `${issue.stage}/${issue.rule}${location.length === 0 ? '' : ` ${location}`}: ${issue.message}`;
+        }).join('\n');
+
+        this.showTitleScreen(summary.length === 0 ? 'Adventure generation failed.' : summary);
     }
 
     private renderCurrentRegion(): void {
@@ -411,7 +426,7 @@ export class GameScene extends Scene {
     private tryEventAt(position: GridPosition, activation: EventActivation): void {
         const event = resolveEventForTile(
             getTileEventId(this.getCurrentRegion().tileMap, position),
-            testEvents,
+            this.activeAdventure?.adventure.events ?? testEvents,
             activation,
             this.runtimeState
         );
