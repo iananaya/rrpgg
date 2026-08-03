@@ -3,11 +3,12 @@ import { MovementInput } from '../input/MovementInput';
 import { Direction, attemptMove } from '../../systems/movement';
 import { bossArchetypes } from '../../content/bosses';
 import { enemyArchetypes } from '../../content/enemies';
-import { fixedAdventure } from '../../content/fixedAdventure';
 import { healingPotion, potionArchetypes, weaponArchetypes } from '../../content/items';
 import { regions } from '../../content/regions';
 import { testEvents } from '../../content/testEvents';
+import { buildAdventureFromManifest } from '../../generation/adventureBuilder';
 import { AdventureManifest, createGeneratedSeed, generateFixedAdventureManifest, normalizeSeedInput, validateAdventureManifest } from '../../generation/adventureManifest';
+import { renderWildernessAscii } from '../../generation/wildernessGenerator';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
 import { validateFixedAdventure } from '../../systems/adventureValidation';
@@ -17,7 +18,7 @@ import { CombatPresentationState, isActiveCombatRevealCallback, resolveCombatOut
 import { findPotionById, findWeaponById, usePotion } from '../../systems/inventory';
 import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
-import { RegionDefinition, getRegion } from '../../world/region';
+import { RegionDefinition, RegionRegistry, getRegion } from '../../world/region';
 import { Tile } from '../../world/tileMap';
 
 const REGION_DEPTH = 0;
@@ -37,6 +38,7 @@ export class GameScene extends Scene {
     private dismissKeys: Input.Keyboard.Key[] = [];
     private usePotionKeys: Input.Keyboard.Key[] = [];
     private activeManifest: AdventureManifest | null = null;
+    private activeRegions: RegionRegistry = regions;
     private runtimeState: RuntimeState = createInitialRuntimeState();
     private combatState: CombatState | null = null;
     private queuedCombatEffects: CombatEffect[] = [];
@@ -61,12 +63,6 @@ export class GameScene extends Scene {
     }
 
     create(): void {
-        const validation = validateFixedAdventure(fixedAdventure);
-
-        if (!validation.valid) {
-            throw new Error(`Fixed adventure validation failed:\n${validation.errors.join('\n')}`);
-        }
-
         if (this.input.keyboard === null) {
             throw new Error('Keyboard input is required for this prototype.');
         }
@@ -232,13 +228,25 @@ export class GameScene extends Scene {
 
         const manifest = generateFixedAdventureManifest(normalized.seed);
         const manifestValidation = validateAdventureManifest(manifest);
+        const generatedAdventure = buildAdventureFromManifest(manifest);
+        const adventureValidation = validateFixedAdventure(generatedAdventure.adventure);
 
         if (!manifestValidation.valid) {
             throw new Error(`Adventure manifest validation failed:\n${manifestValidation.errors.join('\n')}`);
         }
 
+        if (!adventureValidation.valid) {
+            throw new Error(`Generated adventure validation failed:\n${adventureValidation.errors.join('\n')}`);
+        }
+
         this.activeManifest = manifest;
+        this.activeRegions = generatedAdventure.regions;
         this.runtimeState = resetRuntimeState(manifest);
+
+        if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('debugWilderness')) {
+            console.info(renderWildernessAscii(generatedAdventure.wilderness));
+        }
+
         this.titleOverlayElement?.remove();
         this.titleOverlayElement = null;
         this.renderCurrentRegion();
@@ -421,7 +429,7 @@ export class GameScene extends Scene {
         this.runtimeState = result.state;
 
         if (result.transition !== undefined) {
-            const transition = applyTransition(this.runtimeState, result.transition, regions);
+            const transition = applyTransition(this.runtimeState, result.transition, this.activeRegions);
             this.runtimeState = transition.state;
 
             if (transition.error !== null) {
@@ -814,7 +822,7 @@ export class GameScene extends Scene {
     }
 
     private getCurrentRegion(): RegionDefinition {
-        const region = getRegion(regions, this.runtimeState.currentRegionId);
+        const region = getRegion(this.activeRegions, this.runtimeState.currentRegionId);
 
         if (region === null) {
             throw new Error(`Unknown current region: ${this.runtimeState.currentRegionId}`);
