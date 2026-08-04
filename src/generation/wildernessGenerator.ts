@@ -6,8 +6,8 @@ import { RegionDefinition } from '../world/region';
 import { regions } from '../content/regions';
 import { createSeededRandom, SeededRandom } from './seededRandom';
 
-const WILDERNESS_WIDTH = 16;
-const WILDERNESS_HEIGHT = 12;
+const WILDERNESS_WIDTH = 40;
+const WILDERNESS_HEIGHT = 30;
 const MAX_GENERATION_ATTEMPTS = 20;
 
 const TOWN_TRANSITION_EVENT_ID = 'wilderness-to-town';
@@ -16,10 +16,11 @@ const ENEMY_EVENT_ID = 'wilderness-battle';
 const POTION_EVENT_ID = 'wilderness-potion';
 const MESSAGE_EVENT_ID = 'wilderness-warning';
 
-const townTransitionCoordinate: GridPosition = { x: 1, y: 5 };
-const townEntryCoordinate: GridPosition = { x: 2, y: 5 };
-const dungeonEntryCoordinate: GridPosition = { x: 13, y: 5 };
-const dungeonTransitionCoordinate: GridPosition = { x: 14, y: 5 };
+const middleRow = Math.floor(WILDERNESS_HEIGHT / 2);
+const townTransitionCoordinate: GridPosition = { x: 1, y: middleRow };
+const townEntryCoordinate: GridPosition = { x: 2, y: middleRow };
+const dungeonEntryCoordinate: GridPosition = { x: WILDERNESS_WIDTH - 3, y: middleRow };
+const dungeonTransitionCoordinate: GridPosition = { x: WILDERNESS_WIDTH - 2, y: middleRow };
 
 export interface WildernessEventCoordinates {
     readonly enemy: GridPosition;
@@ -249,8 +250,9 @@ const carveGuaranteedPath = (
     const path: GridPosition[] = [];
     let current: GridPosition = { ...townTransitionCoordinate };
     const waypoints: GridPosition[] = [
-        { x: random.integer(4, 6), y: random.integer(2, 9) },
-        { x: random.integer(8, 11), y: random.integer(2, 9) },
+        { x: random.integer(6, 11), y: random.integer(3, WILDERNESS_HEIGHT - 4) },
+        { x: random.integer(16, 23), y: random.integer(3, WILDERNESS_HEIGHT - 4) },
+        { x: random.integer(28, 34), y: random.integer(3, WILDERNESS_HEIGHT - 4) },
         dungeonTransitionCoordinate
     ];
 

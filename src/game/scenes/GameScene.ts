@@ -17,7 +17,8 @@ import { CombatPresentationState, isActiveCombatRevealCallback, resolveCombatOut
 import { ActiveGameRun, StartGameResult, createVictoryRunSummary, formatElapsedTime, parseUrlSeed, replaySameSeed, startGeneratedGame, startNewSeedGame } from '../../systems/gameFlow';
 import { findPotionById, findWeaponById, usePotion } from '../../systems/inventory';
 import { applyTransition } from '../../systems/transitions';
-import { GridPosition, PixelPosition, TILE_SIZE, gridToPixel } from '../../world/grid';
+import { GridPosition, PixelPosition, TILE_SIZE } from '../../world/grid';
+import { WorldViewportLayout, getCameraScrollForTarget, getWorldViewportLayout, gridToWorldPixel } from '../../world/camera';
 import { RegionDefinition, RegionRegistry, getRegion } from '../../world/region';
 import { Tile } from '../../world/tileMap';
 
@@ -66,6 +67,7 @@ export class GameScene extends Scene {
     private debugPanel: GameObjects.Container | null = null;
     private titleOverlayElement: HTMLDivElement | null = null;
     private generationOverlayElement: HTMLDivElement | null = null;
+    private currentWorldLayout: WorldViewportLayout | null = null;
 
     constructor() {
         super('GameScene');
@@ -288,6 +290,7 @@ export class GameScene extends Scene {
         this.generationOverlayElement?.remove();
         this.generationOverlayElement = null;
         this.renderCurrentRegion();
+        this.updateWorldCameraBounds();
         this.createPlayer();
         this.createHud();
         this.syncPlayerFromRuntimeState();
@@ -335,7 +338,7 @@ export class GameScene extends Scene {
 
     private renderCurrentRegion(): void {
         const region = this.getCurrentRegion();
-        const roomOrigin = this.getRoomOrigin(region);
+        const layout = this.getWorldLayout(region);
 
         this.cameras.main.setBackgroundColor(region.render.backgroundColor);
         this.regionLayer?.destroy();
@@ -350,7 +353,7 @@ export class GameScene extends Scene {
                     continue;
                 }
 
-                const pixel = gridToPixel(tilePosition, TILE_SIZE, roomOrigin);
+                const pixel = gridToWorldPixel(tilePosition, TILE_SIZE, layout);
 
                 this.regionLayer.add(this.add.rectangle(
                     pixel.x,
@@ -363,8 +366,8 @@ export class GameScene extends Scene {
         }
 
         this.regionLayer.add(this.add.rectangle(
-            roomOrigin.x + region.tileMap.width * TILE_SIZE / 2,
-            roomOrigin.y + region.tileMap.height * TILE_SIZE / 2,
+            layout.mapOffset.x + region.tileMap.width * TILE_SIZE / 2,
+            layout.mapOffset.y + region.tileMap.height * TILE_SIZE / 2,
             region.tileMap.width * TILE_SIZE,
             region.tileMap.height * TILE_SIZE,
             0x000000,
@@ -396,7 +399,7 @@ export class GameScene extends Scene {
             fontFamily: 'Arial',
             fontSize: 18,
             color: '#ffffff'
-        }).setDepth(HUD_DEPTH);
+        }).setDepth(HUD_DEPTH).setScrollFactor(0);
         this.renderHud();
     }
 
@@ -415,10 +418,10 @@ export class GameScene extends Scene {
             return;
         }
 
-        const pixel = gridToPixel(
+        const pixel = gridToWorldPixel(
             this.runtimeState.playerPosition,
             TILE_SIZE,
-            this.getRoomOrigin(this.getCurrentRegion())
+            this.getWorldLayout(this.getCurrentRegion())
         );
 
         this.playerBody.setPosition(pixel.x, pixel.y);
@@ -428,6 +431,7 @@ export class GameScene extends Scene {
             pixel.y + this.getFacingOffset(this.runtimeState.facing).y
         );
         this.facingMarker.setDepth(PLAYER_DEPTH + 1);
+        this.syncCameraToPlayer();
     }
 
     private consumeInteractionInput(): boolean {
@@ -555,6 +559,7 @@ export class GameScene extends Scene {
             }
 
             this.renderCurrentRegion();
+            this.updateWorldCameraBounds();
             this.syncPlayerFromRuntimeState();
         }
 
@@ -683,7 +688,7 @@ export class GameScene extends Scene {
             background,
             titleText,
             bodyText
-        ]).setDepth(PANEL_DEPTH);
+        ]).setDepth(PANEL_DEPTH).setScrollFactor(0);
     }
 
     private showInventoryPanel(statusMessage = ''): void {
@@ -722,7 +727,7 @@ export class GameScene extends Scene {
             background,
             titleText,
             bodyText
-        ]).setDepth(PANEL_DEPTH);
+        ]).setDepth(PANEL_DEPTH).setScrollFactor(0);
     }
 
     private closeInventoryPanel(): void {
@@ -737,14 +742,27 @@ export class GameScene extends Scene {
 
         this.debugPanel?.destroy();
         const width = 700;
-        const height = 270;
+        const height = 430;
         const x = 512;
-        const y = 470;
+        const y = 384;
+        const region = this.getCurrentRegion();
+        const layout = this.getWorldLayout(region);
+        const camera = this.cameras.main;
+        const playerWorld = this.playerBody === null
+            ? gridToWorldPixel(this.runtimeState.playerPosition, TILE_SIZE, layout)
+            : { x: Math.round(this.playerBody.x), y: Math.round(this.playerBody.y) };
         const lines = [
             `Seed: ${this.activeManifest.seed}`,
             `Title: ${this.activeManifest.title}`,
             `Region: ${this.runtimeState.currentRegionId}`,
             `Player: (${this.runtimeState.playerPosition.x},${this.runtimeState.playerPosition.y}) facing ${this.runtimeState.facing}`,
+            `Player world: (${playerWorld.x},${playerWorld.y})`,
+            `Map tiles: ${region.tileMap.width}x${region.tileMap.height}`,
+            `Map pixels: ${layout.mapPixelDimensions.width}x${layout.mapPixelDimensions.height}`,
+            `Viewport: ${layout.viewportDimensions.width}x${layout.viewportDimensions.height}`,
+            `Camera scroll: (${Math.round(camera.scrollX)},${Math.round(camera.scrollY)})`,
+            `Camera bounds: ${layout.cameraBounds.width}x${layout.cameraBounds.height}`,
+            `Exceeds viewport: x=${layout.exceedsViewport.x ? 'yes' : 'no'}, y=${layout.exceedsViewport.y ? 'yes' : 'no'}`,
             `Validation: passed before run start`,
             `Wilderness: attempt ${this.activeAdventure.wilderness.metadata.attemptCount}, ${this.activeAdventure.wilderness.metadata.width}x${this.activeAdventure.wilderness.metadata.height}`,
             `Dungeon: attempt ${this.activeAdventure.dungeon.metadata.attemptCount}, ${this.activeAdventure.dungeon.metadata.width}x${this.activeAdventure.dungeon.metadata.height}, rooms ${this.activeAdventure.dungeon.metadata.rooms.length}`,
@@ -768,7 +786,7 @@ export class GameScene extends Scene {
             background,
             titleText,
             bodyText
-        ]).setDepth(PANEL_DEPTH + 1);
+        ]).setDepth(PANEL_DEPTH + 1).setScrollFactor(0);
     }
 
     private closeDebugPanel(): void {
@@ -825,7 +843,7 @@ export class GameScene extends Scene {
             background,
             titleText,
             bodyText
-        ]).setDepth(PANEL_DEPTH);
+        ]).setDepth(PANEL_DEPTH).setScrollFactor(0);
     }
 
     private closeCombatPanel(): void {
@@ -911,6 +929,7 @@ export class GameScene extends Scene {
         }
 
         this.renderCurrentRegion();
+        this.updateWorldCameraBounds();
         this.syncPlayerFromRuntimeState();
         this.renderHud();
         this.showEventPanel('Defeat', presentation.message ?? 'You wake up back in town. Your inventory persists.');
@@ -965,7 +984,7 @@ export class GameScene extends Scene {
             background,
             titleText,
             bodyText
-        ]).setDepth(PANEL_DEPTH);
+        ]).setDepth(PANEL_DEPTH).setScrollFactor(0);
     }
 
     private consumeVictoryInput(): void {
@@ -1008,6 +1027,7 @@ export class GameScene extends Scene {
         this.inventoryPanel?.destroy();
         this.combatPanel?.destroy();
         this.victoryPanel?.destroy();
+        this.debugPanel?.destroy();
         this.regionLayer?.destroy();
         this.playerBody?.destroy();
         this.facingMarker?.destroy();
@@ -1033,6 +1053,10 @@ export class GameScene extends Scene {
         this.activeAdventure = null;
         this.activeRegions = regions;
         this.runtimeState = createInitialRuntimeState();
+        this.currentWorldLayout = null;
+        this.cameras.main.stopFollow();
+        this.cameras.main.setScroll(0, 0);
+        this.cameras.main.setBounds(0, 0, this.cameras.main.width, this.cameras.main.height);
     }
 
     private getEquippedWeaponName(): string {
@@ -1079,11 +1103,45 @@ export class GameScene extends Scene {
         return findPotionById(this.getActivePotions(), potionId);
     }
 
-    private getRoomOrigin(region: RegionDefinition): PixelPosition {
-        return {
-            x: (1024 - region.tileMap.width * TILE_SIZE) / 2,
-            y: (768 - region.tileMap.height * TILE_SIZE) / 2
-        };
+    private getWorldLayout(region: RegionDefinition): WorldViewportLayout {
+        const layout = getWorldViewportLayout(region.tileMap, TILE_SIZE, {
+            width: this.cameras.main.width,
+            height: this.cameras.main.height
+        });
+
+        this.currentWorldLayout = layout;
+        return layout;
+    }
+
+    private updateWorldCameraBounds(): void {
+        const layout = this.getWorldLayout(this.getCurrentRegion());
+        this.cameras.main.setBounds(
+            layout.cameraBounds.x,
+            layout.cameraBounds.y,
+            layout.cameraBounds.width,
+            layout.cameraBounds.height
+        );
+    }
+
+    private syncCameraToPlayer(): void {
+        if (this.playerBody === null) {
+            return;
+        }
+
+        const layout = this.currentWorldLayout ?? this.getWorldLayout(this.getCurrentRegion());
+        this.cameras.main.setBounds(
+            layout.cameraBounds.x,
+            layout.cameraBounds.y,
+            layout.cameraBounds.width,
+            layout.cameraBounds.height
+        );
+        this.cameras.main.startFollow(this.playerBody, false, 1, 1);
+
+        const scroll = getCameraScrollForTarget({
+            x: this.playerBody.x,
+            y: this.playerBody.y
+        }, layout);
+        this.cameras.main.setScroll(scroll.x, scroll.y);
     }
 
     private getFacingOffset(direction: Direction): PixelPosition {
