@@ -8,7 +8,9 @@
     "build": "vite build --config vite/config.prod.mjs",
     "preview": "vite preview --config vite/config.prod.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:reliability": "vitest run tests/reliabilityHarness.test.ts",
+    "reliability:report": "vite-node --script scripts/reliability-report.ts"
   },
   "devDependencies": {
     "typescript": "~5.7.2",

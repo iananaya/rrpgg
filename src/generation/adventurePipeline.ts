@@ -385,7 +385,12 @@ const validateBossVictory = (
         return [createIssue(seed, 'validation', 'victory.exactly-one-boss-event', `Expected exactly one winning boss event, found ${bossEvents.length}.`)];
     }
 
-    const bossEvent = bossEvents[0]!;
+    const bossEvent = bossEvents[0];
+
+    if (bossEvent === undefined) {
+        return [createIssue(seed, 'validation', 'victory.exactly-one-boss-event', 'Expected exactly one winning boss event, found 0.')];
+    }
+
     const bossEventRegion = findRegionContainingEvent(adventure.regions, bossEvent.id);
 
     if (bossEventRegion === null) {

@@ -359,7 +359,13 @@ const markOpen = (
         return;
     }
 
-    open[position.y]![position.x] = true;
+    const row = open[position.y];
+
+    if (row === undefined) {
+        return;
+    }
+
+    row[position.x] = true;
 
     if (path !== undefined && !path.some((step) => samePosition(step, position))) {
         path.push(position);

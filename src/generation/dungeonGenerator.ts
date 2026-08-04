@@ -110,11 +110,17 @@ export const validateGeneratedDungeon = (
     }
 
     for (let index = 0; index < rooms.length; index += 1) {
+        const room = rooms[index];
+
+        if (room === undefined) {
+            continue;
+        }
+
         for (let otherIndex = index + 1; otherIndex < rooms.length; otherIndex += 1) {
             const otherRoom = rooms[otherIndex];
 
-            if (otherRoom !== undefined && roomsOverlap(rooms[index]!, otherRoom)) {
-                errors.push(`Dungeon rooms overlap: ${rooms[index]!.id} and ${otherRoom.id}`);
+            if (otherRoom !== undefined && roomsOverlap(room, otherRoom)) {
+                errors.push(`Dungeon rooms overlap: ${room.id} and ${otherRoom.id}`);
             }
         }
     }
@@ -220,9 +226,9 @@ const generateDungeonAttempt = (
     attemptCount: number
 ): GeneratedDungeon => {
     const rooms = createRequiredRooms(random);
-    const entranceRoom = rooms.find((room) => room.id === 'entrance')!;
-    const intermediateRoom = rooms.find((room) => room.id === 'intermediate')!;
-    const exitRoom = rooms.find((room) => room.id === 'exit')!;
+    const entranceRoom = getRequiredRoom(rooms, 'entrance');
+    const intermediateRoom = getRequiredRoom(rooms, 'intermediate');
+    const exitRoom = getRequiredRoom(rooms, 'exit');
     const corridors = [
         createCorridor(roomCenter(entranceRoom), roomCenter(intermediateRoom), random),
         createCorridor(roomCenter(intermediateRoom), roomCenter(exitRoom), random)
@@ -381,7 +387,7 @@ const chooseEventCoordinates = (
     rooms: readonly DungeonRoom[],
     random: SeededRandom
 ): DungeonEventCoordinates => {
-    const intermediateRoom = rooms.find((room) => room.id === 'intermediate')!;
+    const intermediateRoom = getRequiredRoom(rooms, 'intermediate');
     const intermediateCandidates = random.shuffle(reachableTiles.filter((position) => isInsideRoom(intermediateRoom, position)));
     const remainingCandidates = random.shuffle(reachableTiles.filter((position) => {
         return !samePosition(position, intermediateCandidates[0] ?? { x: -1, y: -1 });
@@ -409,7 +415,26 @@ const markOpen = (open: boolean[][], position: GridPosition): void => {
         return;
     }
 
-    open[position.y]![position.x] = true;
+    const row = open[position.y];
+
+    if (row === undefined) {
+        return;
+    }
+
+    row[position.x] = true;
+};
+
+const getRequiredRoom = (
+    rooms: readonly DungeonRoom[],
+    roomId: DungeonRoom['id']
+): DungeonRoom => {
+    const room = rooms.find((candidate) => candidate.id === roomId);
+
+    if (room === undefined) {
+        throw new Error(`Missing generated dungeon room: ${roomId}`);
+    }
+
+    return room;
 };
 
 const roomCenter = (room: DungeonRoom): GridPosition => ({

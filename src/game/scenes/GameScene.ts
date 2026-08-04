@@ -37,6 +37,9 @@ export class GameScene extends Scene {
     private restartKey: Input.Keyboard.Key | null = null;
     private newAdventureKey: Input.Keyboard.Key | null = null;
     private titleKey: Input.Keyboard.Key | null = null;
+    private debugKey: Input.Keyboard.Key | null = null;
+    private debugCopySeedKey: Input.Keyboard.Key | null = null;
+    private debugAsciiKey: Input.Keyboard.Key | null = null;
     private dismissKeys: Input.Keyboard.Key[] = [];
     private usePotionKeys: Input.Keyboard.Key[] = [];
     private activeRun: ActiveGameRun | null = null;
@@ -60,6 +63,7 @@ export class GameScene extends Scene {
     private inventoryPanel: GameObjects.Container | null = null;
     private combatPanel: GameObjects.Container | null = null;
     private victoryPanel: GameObjects.Container | null = null;
+    private debugPanel: GameObjects.Container | null = null;
     private titleOverlayElement: HTMLDivElement | null = null;
     private generationOverlayElement: HTMLDivElement | null = null;
 
@@ -81,6 +85,12 @@ export class GameScene extends Scene {
         this.restartKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.R);
         this.newAdventureKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.N);
         this.titleKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.T);
+
+        if (import.meta.env.DEV) {
+            this.debugKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.F9);
+            this.debugCopySeedKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.C);
+            this.debugAsciiKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.M);
+        }
         this.dismissKeys = [
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.ENTER),
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE),
@@ -96,6 +106,10 @@ export class GameScene extends Scene {
 
     update(_time: number, _delta: number): void {
         if (this.activeManifest === null) {
+            return;
+        }
+
+        if (import.meta.env.DEV && this.consumeDebugInput()) {
             return;
         }
 
@@ -425,6 +439,38 @@ export class GameScene extends Scene {
         return this.eventPanel !== null;
     }
 
+    private consumeDebugInput(): boolean {
+        if (!import.meta.env.DEV) {
+            return false;
+        }
+
+        if (this.debugPanel !== null) {
+            if (this.debugKey !== null && Input.Keyboard.JustDown(this.debugKey)) {
+                this.closeDebugPanel();
+                return true;
+            }
+
+            if (this.debugCopySeedKey !== null && Input.Keyboard.JustDown(this.debugCopySeedKey)) {
+                void navigator.clipboard?.writeText(this.activeManifest?.seed ?? '');
+                return true;
+            }
+
+            if (this.debugAsciiKey !== null && Input.Keyboard.JustDown(this.debugAsciiKey)) {
+                this.logAsciiMaps();
+                return true;
+            }
+
+            return true;
+        }
+
+        if (this.debugKey !== null && Input.Keyboard.JustDown(this.debugKey)) {
+            this.showDebugPanel();
+            return true;
+        }
+
+        return false;
+    }
+
     private consumeInventoryToggleInput(): boolean {
         if (this.inventoryKey === null || !Input.Keyboard.JustDown(this.inventoryKey)) {
             return false;
@@ -684,6 +730,61 @@ export class GameScene extends Scene {
         this.inventoryPanel = null;
     }
 
+    private showDebugPanel(): void {
+        if (!import.meta.env.DEV || this.activeAdventure === null || this.activeManifest === null) {
+            return;
+        }
+
+        this.debugPanel?.destroy();
+        const width = 700;
+        const height = 270;
+        const x = 512;
+        const y = 470;
+        const lines = [
+            `Seed: ${this.activeManifest.seed}`,
+            `Title: ${this.activeManifest.title}`,
+            `Region: ${this.runtimeState.currentRegionId}`,
+            `Player: (${this.runtimeState.playerPosition.x},${this.runtimeState.playerPosition.y}) facing ${this.runtimeState.facing}`,
+            `Validation: passed before run start`,
+            `Wilderness: attempt ${this.activeAdventure.wilderness.metadata.attemptCount}, ${this.activeAdventure.wilderness.metadata.width}x${this.activeAdventure.wilderness.metadata.height}`,
+            `Dungeon: attempt ${this.activeAdventure.dungeon.metadata.attemptCount}, ${this.activeAdventure.dungeon.metadata.width}x${this.activeAdventure.dungeon.metadata.height}, rooms ${this.activeAdventure.dungeon.metadata.rooms.length}`,
+            'C: Copy seed | M: Log ASCII maps | F9: Close'
+        ];
+        const background = this.add.rectangle(0, 0, width, height, 0x10151f, 0.98)
+            .setStrokeStyle(2, 0x8ab4f8);
+        const titleText = this.add.text(-width / 2 + 24, -height / 2 + 20, 'Generation Debug', {
+            fontFamily: 'Arial',
+            fontSize: 22,
+            color: '#ffffff'
+        });
+        const bodyText = this.add.text(-width / 2 + 24, -height / 2 + 58, lines.join('\n'), {
+            fontFamily: 'Arial',
+            fontSize: 16,
+            color: '#d8dde8',
+            wordWrap: { width: width - 48 }
+        });
+
+        this.debugPanel = this.add.container(x, y, [
+            background,
+            titleText,
+            bodyText
+        ]).setDepth(PANEL_DEPTH + 1);
+    }
+
+    private closeDebugPanel(): void {
+        this.debugPanel?.destroy();
+        this.debugPanel = null;
+    }
+
+    private logAsciiMaps(): void {
+        if (!import.meta.env.DEV || this.activeAdventure === null) {
+            return;
+        }
+
+        console.info('Wilderness\n' + renderWildernessAscii(this.activeAdventure.wilderness));
+        console.info('Dungeon\n' + renderDungeonAscii(this.activeAdventure.dungeon));
+    }
+
     private showCombatPanel(): void {
         this.combatPanel?.destroy();
 
@@ -817,6 +918,7 @@ export class GameScene extends Scene {
 
     private showVictoryPanel(): void {
         this.victoryPanel?.destroy();
+        this.debugPanel?.destroy();
         this.eventPanel?.destroy();
         this.eventPanel = null;
 
@@ -914,6 +1016,7 @@ export class GameScene extends Scene {
         this.inventoryPanel = null;
         this.combatPanel = null;
         this.victoryPanel = null;
+        this.debugPanel = null;
         this.regionLayer = null;
         this.playerBody = null;
         this.facingMarker = null;
