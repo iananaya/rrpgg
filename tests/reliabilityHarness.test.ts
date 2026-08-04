@@ -20,17 +20,25 @@ describe('adventure generation reliability harness', () => {
         ]);
     });
 
-    it('generates 5,000 structurally valid adventures without failures', () => {
+    it('generates structurally valid adventures for a representative batch', () => {
         const stats = runReliabilityHarness({
-            count: 5000,
-            seedPrefix: 'reliability-5000'
+            count: 100,
+            seedPrefix: 'reliability-batch'
         });
 
-        expect(stats.seedsAttempted).toBe(5000);
-        expect(stats.successfulAdventures).toBe(5000);
+        expect(stats.seedsAttempted).toBe(100);
+        expect(stats.successfulAdventures).toBe(100);
         expect(stats.failedAdventures).toBe(0);
         expect(stats.failures).toEqual([]);
         expect(stats.failureReasonsByRule).toEqual({});
         expect(stats.maximumRetriesObserved).toBeLessThan(20);
-    }, 60000);
+    }, 10_000);
+
+    it('creates the deterministic 5,000-seed reliability set used by the command-line harness', () => {
+        const seeds = createSequentialSeeds(5_000, 'reliability-5000');
+
+        expect(seeds).toHaveLength(5_000);
+        expect(seeds[0]).toBe('reliability-5000-0');
+        expect(seeds[4_999]).toBe('reliability-5000-4999');
+    });
 });

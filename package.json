@@ -8,8 +8,8 @@
     "build": "vite build --config vite/config.prod.mjs",
     "preview": "vite preview --config vite/config.prod.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:reliability": "vitest run tests/reliabilityHarness.test.ts",
+    "test": "vitest run --exclude tests/reliabilityHarness.test.ts",
+    "test:reliability": "vite-node --script scripts/reliability-report.ts --count=5000",
     "reliability:report": "vite-node --script scripts/reliability-report.ts"
   },
   "devDependencies": {

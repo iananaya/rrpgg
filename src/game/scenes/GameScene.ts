@@ -9,7 +9,8 @@ import { testEvents } from '../../content/testEvents';
 import { AdventureManifest } from '../../generation/adventureManifest';
 import { GenerationIssue, GeneratedAdventureDefinition } from '../../generation/adventurePipeline';
 import { renderDungeonAscii } from '../../generation/dungeonGenerator';
-import { renderWildernessAscii } from '../../generation/wildernessGenerator';
+import { WildernessZoneDefinition } from '../../generation/wildernessGenerator';
+import { findContainingWildernessZone, renderWildernessAscii, renderWildernessHierarchySummary, renderWildernessZoneAscii } from '../../generation/wildernessGenerator';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
 import { CombatAction, CombatEffect, CombatOutcome, CombatState, createCombatState, findEnemyById, resolveCombatAction } from '../../systems/combat';
@@ -20,7 +21,7 @@ import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE } from '../../world/grid';
 import { WorldViewportLayout, getCameraScrollForTarget, getWorldViewportLayout, gridToWorldPixel } from '../../world/camera';
 import { RegionDefinition, RegionRegistry, getRegion } from '../../world/region';
-import { Tile } from '../../world/tileMap';
+import { Tile, TileMap } from '../../world/tileMap';
 
 const REGION_DEPTH = 0;
 const PLAYER_DEPTH = 10;
@@ -156,7 +157,7 @@ export class GameScene extends Scene {
         const result = attemptMove({
             from: this.runtimeState.playerPosition,
             direction
-        }, this.getCurrentRegion().tileMap);
+        }, this.getCurrentTileMap());
 
         this.runtimeState = {
             ...this.runtimeState,
@@ -338,16 +339,17 @@ export class GameScene extends Scene {
 
     private renderCurrentRegion(): void {
         const region = this.getCurrentRegion();
-        const layout = this.getWorldLayout(region);
+        const tileMap = this.getCurrentTileMap();
+        const layout = this.getWorldLayout(tileMap);
 
         this.cameras.main.setBackgroundColor(region.render.backgroundColor);
         this.regionLayer?.destroy();
         this.regionLayer = this.add.container(0, 0).setDepth(REGION_DEPTH);
 
-        for (let y = 0; y < region.tileMap.height; y += 1) {
-            for (let x = 0; x < region.tileMap.width; x += 1) {
+        for (let y = 0; y < tileMap.height; y += 1) {
+            for (let x = 0; x < tileMap.width; x += 1) {
                 const tilePosition: GridPosition = { x, y };
-                const tile = region.tileMap.tiles[y]?.[x];
+                const tile = tileMap.tiles[y]?.[x];
 
                 if (tile === undefined) {
                     continue;
@@ -366,10 +368,10 @@ export class GameScene extends Scene {
         }
 
         this.regionLayer.add(this.add.rectangle(
-            layout.mapOffset.x + region.tileMap.width * TILE_SIZE / 2,
-            layout.mapOffset.y + region.tileMap.height * TILE_SIZE / 2,
-            region.tileMap.width * TILE_SIZE,
-            region.tileMap.height * TILE_SIZE,
+            layout.mapOffset.x + tileMap.width * TILE_SIZE / 2,
+            layout.mapOffset.y + tileMap.height * TILE_SIZE / 2,
+            tileMap.width * TILE_SIZE,
+            tileMap.height * TILE_SIZE,
             0x000000,
             0
         ).setStrokeStyle(2, 0x9aa6b8));
@@ -421,7 +423,7 @@ export class GameScene extends Scene {
         const pixel = gridToWorldPixel(
             this.runtimeState.playerPosition,
             TILE_SIZE,
-            this.getWorldLayout(this.getCurrentRegion())
+            this.getWorldLayout(this.getCurrentTileMap())
         );
 
         this.playerBody.setPosition(pixel.x, pixel.y);
@@ -529,8 +531,10 @@ export class GameScene extends Scene {
     }
 
     private tryEventAt(position: GridPosition, activation: EventActivation): void {
+        const tileEventId = getTileEventId(this.getCurrentTileMap(), position);
+
         const event = resolveEventForTile(
-            getTileEventId(this.getCurrentRegion().tileMap, position),
+            tileEventId,
             this.getActiveEvents(),
             activation,
             this.runtimeState
@@ -745,19 +749,21 @@ export class GameScene extends Scene {
         const height = 430;
         const x = 512;
         const y = 384;
-        const region = this.getCurrentRegion();
-        const layout = this.getWorldLayout(region);
+        const tileMap = this.getCurrentTileMap();
+        const layout = this.getWorldLayout(tileMap);
         const camera = this.cameras.main;
         const playerWorld = this.playerBody === null
             ? gridToWorldPixel(this.runtimeState.playerPosition, TILE_SIZE, layout)
             : { x: Math.round(this.playerBody.x), y: Math.round(this.playerBody.y) };
+        const wildernessTopology = this.activeAdventure.wilderness.metadata.topology;
+        const currentZone = this.getCurrentWildernessZone();
         const lines = [
             `Seed: ${this.activeManifest.seed}`,
             `Title: ${this.activeManifest.title}`,
             `Region: ${this.runtimeState.currentRegionId}`,
             `Player: (${this.runtimeState.playerPosition.x},${this.runtimeState.playerPosition.y}) facing ${this.runtimeState.facing}`,
             `Player world: (${playerWorld.x},${playerWorld.y})`,
-            `Map tiles: ${region.tileMap.width}x${region.tileMap.height}`,
+            `Map tiles: ${tileMap.width}x${tileMap.height}`,
             `Map pixels: ${layout.mapPixelDimensions.width}x${layout.mapPixelDimensions.height}`,
             `Viewport: ${layout.viewportDimensions.width}x${layout.viewportDimensions.height}`,
             `Camera scroll: (${Math.round(camera.scrollX)},${Math.round(camera.scrollY)})`,
@@ -765,6 +771,15 @@ export class GameScene extends Scene {
             `Exceeds viewport: x=${layout.exceedsViewport.x ? 'yes' : 'no'}, y=${layout.exceedsViewport.y ? 'yes' : 'no'}`,
             `Validation: passed before run start`,
             `Wilderness: attempt ${this.activeAdventure.wilderness.metadata.attemptCount}, ${this.activeAdventure.wilderness.metadata.width}x${this.activeAdventure.wilderness.metadata.height}`,
+            `Wild topology: critical ${wildernessTopology.criticalPathLength}, branches ${wildernessTopology.branchCount}, dead ends ${wildernessTopology.deadEndCount}, loops ${wildernessTopology.loopCount}`,
+            `Wild branch stats: longest ${wildernessTopology.longestBranch}, avg ${wildernessTopology.averageBranchLength.toFixed(1)}, optional tiles ${wildernessTopology.optionalTileCount}`,
+            `Wild zones: ${this.activeAdventure.wilderness.metadata.zones.zoneCount}, connectors ${this.activeAdventure.wilderness.metadata.zones.connectorCount}, derived ${currentZone?.id ?? 'none'}`,
+            currentZone === null
+                ? 'Zone detail: none'
+                : `Zone detail: ${currentZone.role}, ${currentZone.motif}, ${currentZone.metadata.width}x${currentZone.metadata.height}, connectors ${currentZone.metadata.connectorCount}`,
+            currentZone === null
+                ? 'Zone macro: none'
+                : `Zone macro: (${currentZone.metadata.macroPosition.x},${currentZone.metadata.macroPosition.y}), ${currentZone.metadata.criticalPath ? 'critical' : 'optional'}`,
             `Dungeon: attempt ${this.activeAdventure.dungeon.metadata.attemptCount}, ${this.activeAdventure.dungeon.metadata.width}x${this.activeAdventure.dungeon.metadata.height}, rooms ${this.activeAdventure.dungeon.metadata.rooms.length}`,
             'C: Copy seed | M: Log ASCII maps | F9: Close'
         ];
@@ -800,6 +815,13 @@ export class GameScene extends Scene {
         }
 
         console.info('Wilderness\n' + renderWildernessAscii(this.activeAdventure.wilderness));
+        console.info('Wilderness hierarchy\n' + renderWildernessHierarchySummary(this.activeAdventure.wilderness));
+        const currentZone = this.getCurrentWildernessZone();
+
+        if (currentZone !== null) {
+            console.info('Current wilderness zone\n' + renderWildernessZoneAscii(currentZone));
+        }
+
         console.info('Dungeon\n' + renderDungeonAscii(this.activeAdventure.dungeon));
     }
 
@@ -1073,9 +1095,21 @@ export class GameScene extends Scene {
         return region;
     }
 
+    private getCurrentTileMap(): TileMap {
+        return this.getCurrentRegion().tileMap;
+    }
+
     private getCurrentRegionDisplayName(): string {
         return this.activeManifest?.regions[this.runtimeState.currentRegionId].displayName
             ?? this.getCurrentRegion().displayName;
+    }
+
+    private getCurrentWildernessZone(): WildernessZoneDefinition | null {
+        if (this.runtimeState.currentRegionId !== 'wilderness' || this.activeAdventure === null) {
+            return null;
+        }
+
+        return findContainingWildernessZone(this.activeAdventure.wilderness, this.runtimeState.playerPosition);
     }
 
     private getActiveEvents() {
@@ -1103,8 +1137,8 @@ export class GameScene extends Scene {
         return findPotionById(this.getActivePotions(), potionId);
     }
 
-    private getWorldLayout(region: RegionDefinition): WorldViewportLayout {
-        const layout = getWorldViewportLayout(region.tileMap, TILE_SIZE, {
+    private getWorldLayout(tileMap: TileMap): WorldViewportLayout {
+        const layout = getWorldViewportLayout(tileMap, TILE_SIZE, {
             width: this.cameras.main.width,
             height: this.cameras.main.height
         });
@@ -1114,7 +1148,7 @@ export class GameScene extends Scene {
     }
 
     private updateWorldCameraBounds(): void {
-        const layout = this.getWorldLayout(this.getCurrentRegion());
+        const layout = this.getWorldLayout(this.getCurrentTileMap());
         this.cameras.main.setBounds(
             layout.cameraBounds.x,
             layout.cameraBounds.y,
@@ -1128,7 +1162,7 @@ export class GameScene extends Scene {
             return;
         }
 
-        const layout = this.currentWorldLayout ?? this.getWorldLayout(this.getCurrentRegion());
+        const layout = this.currentWorldLayout ?? this.getWorldLayout(this.getCurrentTileMap());
         this.cameras.main.setBounds(
             layout.cameraBounds.x,
             layout.cameraBounds.y,

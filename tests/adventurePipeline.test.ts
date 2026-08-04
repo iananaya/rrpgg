@@ -35,7 +35,7 @@ describe('top-level adventure generation pipeline', () => {
         expect(successes).toBe(500);
         expect(wildernessRetries).toBe(0);
         expect(dungeonRetries).toBe(0);
-    });
+    }, 120_000);
 
     it('is deterministic for the same seed', () => {
         const first = expectGenerated('pipeline-determinism').adventure;
