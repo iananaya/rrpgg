@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+    EXPLORATION_CAMERA_ZOOM,
     clampCameraScroll,
     getCameraBounds,
     getCameraScrollForTarget,
     getCenteredMapOffset,
+    getExplorationCameraZoomForRegion,
     getMapPixelDimensions,
+    getVisibleTileCoverage,
     getWorldViewportLayout,
+    getZoomedViewportDimensions,
     gridToWorldPixel,
     isMapLargerThanViewport
 } from '../src/world/camera';
@@ -124,5 +128,47 @@ describe('world camera helpers', () => {
         getCameraScrollForTarget(world, layout);
 
         expect(position).toEqual({ x: 10, y: 12 });
+    });
+
+    it('uses a zoomed world viewport while UI keeps the full screen viewport', () => {
+        expect(getZoomedViewportDimensions(viewport, EXPLORATION_CAMERA_ZOOM)).toEqual({
+            width: 640,
+            height: 480
+        });
+        expect(viewport).toEqual({
+            width: 1024,
+            height: 768
+        });
+    });
+
+    it('applies the shared exploration zoom target to world tile coverage', () => {
+        const coverage = getVisibleTileCoverage(viewport, 32, EXPLORATION_CAMERA_ZOOM);
+
+        expect(coverage.x).toBeCloseTo(20, 1);
+        expect(coverage.y).toBeCloseTo(15, 1);
+    });
+
+    it('uses the same exploration zoom for every playable region type', () => {
+        expect([
+            getExplorationCameraZoomForRegion('town'),
+            getExplorationCameraZoomForRegion('wilderness'),
+            getExplorationCameraZoomForRegion('dungeon'),
+            getExplorationCameraZoomForRegion('boss-room')
+        ]).toEqual([
+            EXPLORATION_CAMERA_ZOOM,
+            EXPLORATION_CAMERA_ZOOM,
+            EXPLORATION_CAMERA_ZOOM,
+            EXPLORATION_CAMERA_ZOOM
+        ]);
+    });
+
+    it('keeps UI camera geometry independent from world exploration zoom', () => {
+        const worldViewport = getZoomedViewportDimensions(viewport, EXPLORATION_CAMERA_ZOOM);
+
+        expect(worldViewport).not.toEqual(viewport);
+        expect(getVisibleTileCoverage(viewport, 32, 1)).toEqual({
+            x: 32,
+            y: 24
+        });
     });
 });

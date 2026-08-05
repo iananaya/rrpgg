@@ -11,6 +11,7 @@ import {
     normalizeSeedInput,
     validateAdventureManifest
 } from './adventureManifest';
+import { resolveBiomeId } from './biomeProfiles';
 import { validateGeneratedDungeon } from './dungeonGenerator';
 import { validateGeneratedWilderness } from './wildernessGenerator';
 
@@ -56,7 +57,7 @@ export interface GenerationFailure {
 
 export type GenerationResult = GenerationSuccess | GenerationFailure;
 
-export const generateAdventure = (seedInput: string): GenerationResult => {
+export const generateAdventure = (seedInput: string, biomeInput?: string | null): GenerationResult => {
     const normalized = normalizeSeedInput(seedInput);
 
     if (!normalized.valid || normalized.seed === null) {
@@ -68,9 +69,18 @@ export const generateAdventure = (seedInput: string): GenerationResult => {
     }
 
     const seed = normalized.seed;
+    const biomeSelection = resolveBiomeId(biomeInput, seed);
+
+    if (!biomeSelection.ok) {
+        return {
+            ok: false,
+            seed,
+            issues: [createIssue(seed, 'manifest', 'biome.valid', biomeSelection.error ?? 'Invalid biome.')]
+        };
+    }
 
     try {
-        const manifest = generateFixedAdventureManifest(seed);
+        const manifest = generateFixedAdventureManifest(seed, undefined, biomeSelection.biomeId);
         const manifestValidation = validateAdventureManifest(manifest);
 
         if (!manifestValidation.valid) {
@@ -111,6 +121,17 @@ export const generateAdventure = (seedInput: string): GenerationResult => {
                 dungeonValidation.errors,
                 'dungeon',
                 built.dungeon.metadata.attemptCount
+            );
+        }
+
+        if (built.wildernessTerrain.metadata.biomeValidationStatus !== 'valid') {
+            return failureFromMessages(
+                seed,
+                'wilderness',
+                'biome-terrain.valid',
+                built.wildernessTerrain.metadata.validationErrors,
+                'wilderness',
+                built.wilderness.metadata.attemptCount
             );
         }
 
@@ -174,11 +195,39 @@ export const validateCompleteGeneratedAdventure = (
     issues.push(...validateBossVictory(seed, adventure));
     issues.push(...validatePotionOpportunities(seed, adventure));
     issues.push(...validateRequiredEventOverlap(seed, adventure.regions));
+    issues.push(...validateManifestRealizationIdentity(seed, generated));
 
     return {
         valid: issues.length === 0,
         issues
     };
+};
+
+const validateManifestRealizationIdentity = (
+    seed: string,
+    generated: GeneratedAdventureDefinition
+): readonly GenerationIssue[] => {
+    const issues: GenerationIssue[] = [];
+
+    if (generated.manifest.structuralPlanId !== generated.wilderness.metadata.structuralPlanId) {
+        issues.push(createIssue(seed, 'validation', 'manifest.structural-plan-id', 'Manifest structural plan ID does not match generated wilderness.', {
+            id: generated.manifest.structuralPlanId
+        }));
+    }
+
+    if (generated.manifest.wildernessRealizationId !== generated.wilderness.metadata.realizationId) {
+        issues.push(createIssue(seed, 'validation', 'manifest.wilderness-realization-id', 'Manifest wilderness realization ID does not match generated wilderness.', {
+            id: generated.manifest.wildernessRealizationId
+        }));
+    }
+
+    if (generated.manifest.wildernessBiomeId !== generated.wilderness.metadata.biomeId) {
+        issues.push(createIssue(seed, 'validation', 'manifest.biome-id', 'Manifest biome ID does not match generated wilderness.', {
+            id: generated.manifest.wildernessBiomeId
+        }));
+    }
+
+    return issues;
 };
 
 const validateResolvedContent = (

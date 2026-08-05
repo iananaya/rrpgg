@@ -75,6 +75,21 @@ describe('adventure manifest', () => {
         });
     });
 
+    it('stores deterministic wilderness biome selection', () => {
+        const forest = generateFixedAdventureManifest('biome-manifest', '2026-01-01T00:00:00.000Z', 'forest');
+        const mountain = generateFixedAdventureManifest('biome-manifest', '2026-01-01T00:00:00.000Z', 'mountain');
+
+        expect(forest.wildernessBiomeId).toBe('forest');
+        expect(mountain.wildernessBiomeId).toBe('mountain');
+        expect(forest.structuralPlanId).toBe(mountain.structuralPlanId);
+        expect(forest.wildernessRealizationId).not.toBe(mountain.wildernessRealizationId);
+        expect(generateFixedAdventureManifest('biome-auto').wildernessBiomeId).toBe(generateFixedAdventureManifest('biome-auto').wildernessBiomeId);
+    });
+
+    it('rejects invalid biome input', () => {
+        expect(() => generateFixedAdventureManifest('bad-biome', '2026-01-01T00:00:00.000Z', 'swamp')).toThrow('Unknown biome');
+    });
+
     it('rejects an invalid manifest schema', () => {
         const manifest: AdventureManifest = {
             ...generateFixedAdventureManifest('invalid-manifest'),

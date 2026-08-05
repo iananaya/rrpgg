@@ -3,6 +3,7 @@ import { RegionId } from '../world/region';
 import { GridPosition } from '../world/grid';
 import { Direction } from '../systems/movement';
 import { createSeededRandom } from './seededRandom';
+import { BiomeId, biomeProfiles, resolveBiomeId } from './biomeProfiles';
 
 export const ADVENTURE_MANIFEST_SCHEMA_VERSION = 1;
 const GENERATOR_VERSION = 'fixed-manifest-v1';
@@ -17,6 +18,8 @@ export interface AdventureManifest {
     readonly schemaVersion: typeof ADVENTURE_MANIFEST_SCHEMA_VERSION;
     readonly seed: string;
     readonly adventureId: string;
+    readonly structuralPlanId: string;
+    readonly wildernessRealizationId: string;
     readonly title: string;
     readonly regions: Readonly<Record<RegionId, ManifestRegionReference>>;
     readonly playerStart: {
@@ -28,6 +31,7 @@ export interface AdventureManifest {
     readonly selectedBossId: string;
     readonly selectedWeaponId: string;
     readonly selectedPotionId: string;
+    readonly wildernessBiomeId: BiomeId;
     readonly cosmeticVariant: number;
     readonly eventMessageVariant: string;
     readonly creationMetadata: {
@@ -119,7 +123,8 @@ export const getDeterministicManifestFields = (
 
 export const generateFixedAdventureManifest = (
     seedInput: string,
-    createdAt = new Date().toISOString()
+    createdAt = new Date().toISOString(),
+    biomeInput?: string | null
 ): AdventureManifest => {
     const normalized = normalizeSeedInput(seedInput);
 
@@ -128,6 +133,11 @@ export const generateFixedAdventureManifest = (
     }
 
     const random = createSeededRandom(normalized.seed);
+    const biome = resolveBiomeId(biomeInput, normalized.seed);
+
+    if (!biome.ok) {
+        throw new Error(biome.error ?? 'Invalid biome.');
+    }
     const title = `${random.choose(titlePrefixes)} ${random.choose(titleNouns)}`;
     const titleCode = random.integer(1000, 9999);
     const startRegion = fixedAdventure.regions[fixedAdventure.startingRegionId];
@@ -137,6 +147,8 @@ export const generateFixedAdventureManifest = (
         schemaVersion: ADVENTURE_MANIFEST_SCHEMA_VERSION,
         seed: normalized.seed,
         adventureId: `adv-${titleCode.toString(36)}-${hashManifestId(normalized.seed)}`,
+        structuralPlanId: `${normalized.seed}:wilderness-structural-plan`,
+        wildernessRealizationId: `${normalized.seed}:wilderness-structural-plan:realized:${biome.biomeId}`,
         title: `${title} ${titleCode}`,
         regions: Object.freeze({
             town: Object.freeze({
@@ -165,6 +177,7 @@ export const generateFixedAdventureManifest = (
         selectedBossId: random.choose(fixedAdventure.bosses).id,
         selectedWeaponId: random.choose(fixedAdventure.weapons).id,
         selectedPotionId: random.choose(fixedAdventure.potions).id,
+        wildernessBiomeId: biome.biomeId,
         cosmeticVariant: random.integer(1, 4),
         eventMessageVariant: random.choose(eventMessageVariants),
         creationMetadata: Object.freeze({
@@ -189,6 +202,14 @@ export const validateAdventureManifest = (
 
     if (manifest.adventureId.length === 0) {
         errors.push('Manifest adventure ID is required.');
+    }
+
+    if (manifest.structuralPlanId.length === 0) {
+        errors.push('Manifest structural plan ID is required.');
+    }
+
+    if (manifest.wildernessRealizationId.length === 0) {
+        errors.push('Manifest wilderness realization ID is required.');
     }
 
     if (manifest.title.length === 0) {
@@ -231,6 +252,10 @@ export const validateAdventureManifest = (
 
     if (!fixedAdventure.potions.some((potion) => potion.id === manifest.selectedPotionId)) {
         errors.push(`Manifest references unknown potion: ${manifest.selectedPotionId}`);
+    }
+
+    if (biomeProfiles[manifest.wildernessBiomeId] === undefined) {
+        errors.push(`Manifest references unknown wilderness biome: ${manifest.wildernessBiomeId}`);
     }
 
     return {

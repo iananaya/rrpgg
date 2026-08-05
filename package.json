@@ -9,8 +9,10 @@
     "preview": "vite preview --config vite/config.prod.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --exclude tests/reliabilityHarness.test.ts",
-    "test:reliability": "vite-node --script scripts/reliability-report.ts --count=5000",
-    "reliability:report": "vite-node --script scripts/reliability-report.ts"
+    "test:geometry": "vite-node --script scripts/geometry-report.ts --count=150",
+    "test:reliability": "vite-node --script scripts/reliability-report.ts --count=500 --prefix=reliability-medium",
+    "reliability:report": "vite-node --script scripts/reliability-report.ts --count=500 --prefix=reliability-medium",
+    "reliability:milestone": "vite-node --script scripts/reliability-report.ts --count=5000 --prefix=reliability-5000"
   },
   "devDependencies": {
     "typescript": "~5.7.2",

@@ -1,5 +1,6 @@
 import { createGeneratedSeed, normalizeSeedInput } from '../generation/adventureManifest';
 import { generateAdventure, GeneratedAdventureDefinition, GenerationIssue } from '../generation/adventurePipeline';
+import { BiomeId, resolveBiomeId } from '../generation/biomeProfiles';
 import { createInitialRuntimeState, RuntimeState } from '../state/runtimeState';
 import { createRunSummary, RunSummary } from './adventureState';
 
@@ -29,10 +30,22 @@ export const parseUrlSeed = (search: string): string | null => {
     return seed;
 };
 
+export const parseUrlBiome = (search: string): BiomeId | null => {
+    const biome = new URLSearchParams(search).get('biome');
+
+    if (biome === null || biome.trim().length === 0) {
+        return null;
+    }
+
+    const resolved = resolveBiomeId(biome, 'url-biome');
+    return resolved.ok ? resolved.biomeId : null;
+};
+
 export const startGeneratedGame = (
     seedInput: string,
     nowMs: number,
-    generatedSeed = createGeneratedSeed()
+    generatedSeed = createGeneratedSeed(),
+    biomeInput?: string | null
 ): StartGameResult => {
     const seed = seedInput.trim().length === 0 ? generatedSeed : seedInput.trim();
     const normalized = normalizeSeedInput(seed);
@@ -46,7 +59,18 @@ export const startGeneratedGame = (
         };
     }
 
-    const generation = generateAdventure(normalized.seed);
+    const biome = resolveBiomeId(biomeInput, normalized.seed);
+
+    if (!biome.ok) {
+        return {
+            ok: false,
+            seed: normalized.seed,
+            friendlyMessage: biome.error ?? 'Biome is invalid.',
+            diagnostics: []
+        };
+    }
+
+    const generation = generateAdventure(normalized.seed, biome.biomeId);
 
     if (!generation.ok) {
         return {
@@ -76,12 +100,13 @@ export const startGeneratedGame = (
 export const replaySameSeed = (
     currentRun: ActiveGameRun,
     nowMs: number
-): StartGameResult => startGeneratedGame(currentRun.seed, nowMs, currentRun.seed);
+): StartGameResult => startGeneratedGame(currentRun.seed, nowMs, currentRun.seed, currentRun.adventure.manifest.wildernessBiomeId);
 
 export const startNewSeedGame = (
     nowMs: number,
-    generatedSeed = createGeneratedSeed()
-): StartGameResult => startGeneratedGame('', nowMs, generatedSeed);
+    generatedSeed = createGeneratedSeed(),
+    biomeInput?: string | null
+): StartGameResult => startGeneratedGame('', nowMs, generatedSeed, biomeInput);
 
 export const createVictoryRunSummary = (
     run: ActiveGameRun,

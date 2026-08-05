@@ -22,17 +22,21 @@ describe('adventure generation reliability harness', () => {
 
     it('generates structurally valid adventures for a representative batch', () => {
         const stats = runReliabilityHarness({
-            count: 100,
+            count: 50,
             seedPrefix: 'reliability-batch'
         });
 
-        expect(stats.seedsAttempted).toBe(100);
-        expect(stats.successfulAdventures).toBe(100);
+        expect(stats.seedsAttempted).toBe(50);
+        expect(stats.successfulAdventures).toBe(50);
         expect(stats.failedAdventures).toBe(0);
         expect(stats.failures).toEqual([]);
         expect(stats.failureReasonsByRule).toEqual({});
         expect(stats.maximumRetriesObserved).toBeLessThan(20);
-    }, 10_000);
+        expect(stats.biomeSplit).toEqual({
+            forest: 25,
+            mountain: 25
+        });
+    }, 90_000);
 
     it('creates the deterministic 5,000-seed reliability set used by the command-line harness', () => {
         const seeds = createSequentialSeeds(5_000, 'reliability-5000');

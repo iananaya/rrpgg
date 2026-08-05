@@ -24,6 +24,29 @@ export interface WorldViewportLayout {
     };
 }
 
+export const EXPLORATION_CAMERA_ZOOM = 1.6;
+
+export const getExplorationCameraZoomForRegion = (_regionId: string): number => {
+    return EXPLORATION_CAMERA_ZOOM;
+};
+
+export const getZoomedViewportDimensions = (
+    viewport: PixelDimensions,
+    zoom: number
+): PixelDimensions => ({
+    width: viewport.width / zoom,
+    height: viewport.height / zoom
+});
+
+export const getVisibleTileCoverage = (
+    viewport: PixelDimensions,
+    tileSize: number,
+    zoom: number
+): { readonly x: number; readonly y: number } => ({
+    x: viewport.width / zoom / tileSize,
+    y: viewport.height / zoom / tileSize
+});
+
 export const getMapPixelDimensions = (
     map: Pick<TileMap, 'width' | 'height'>,
     tileSize: number

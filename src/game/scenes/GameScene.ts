@@ -1,4 +1,4 @@
-import { GameObjects, Input, Scene, Time } from 'phaser';
+import { Cameras, GameObjects, Input, Scene, Time } from 'phaser';
 import { MovementInput } from '../input/MovementInput';
 import { Direction, attemptMove } from '../../systems/movement';
 import { bossArchetypes } from '../../content/bosses';
@@ -9,17 +9,20 @@ import { testEvents } from '../../content/testEvents';
 import { AdventureManifest } from '../../generation/adventureManifest';
 import { GenerationIssue, GeneratedAdventureDefinition } from '../../generation/adventurePipeline';
 import { renderDungeonAscii } from '../../generation/dungeonGenerator';
+import { calculateMinimapCameraFootprint, coarseToMinimapPosition, nextMinimapMode, refinedToCoarsePosition, MinimapMode, WildernessMinimapData } from '../../generation/wildernessMinimap';
+import { getTerrainDescriptorAt } from '../../generation/terrainInterpreter';
 import { WildernessZoneDefinition } from '../../generation/wildernessGenerator';
-import { findContainingWildernessZone, renderWildernessAscii, renderWildernessHierarchySummary, renderWildernessZoneAscii } from '../../generation/wildernessGenerator';
+import { findContainingWildernessZone, renderWildernessAscii, renderWildernessCoarseAscii, renderWildernessHierarchySummary, renderWildernessZoneAscii, WILDERNESS_REFINEMENT_SCALE_FOR_MINIMAP } from '../../generation/wildernessGenerator';
 import { createInitialRuntimeState, RuntimeState } from '../../state/runtimeState';
 import { EventActivation, executeEvent, getFacingTilePosition, getTileEventId, resolveEventForTile } from '../../systems/events';
 import { CombatAction, CombatEffect, CombatOutcome, CombatState, createCombatState, findEnemyById, resolveCombatAction } from '../../systems/combat';
 import { CombatPresentationState, isActiveCombatRevealCallback, resolveCombatOutcomePresentation } from '../../systems/combatPresentation';
 import { ActiveGameRun, StartGameResult, createVictoryRunSummary, formatElapsedTime, parseUrlSeed, replaySameSeed, startGeneratedGame, startNewSeedGame } from '../../systems/gameFlow';
+import { parseUrlBiome } from '../../systems/gameFlow';
 import { findPotionById, findWeaponById, usePotion } from '../../systems/inventory';
 import { applyTransition } from '../../systems/transitions';
 import { GridPosition, PixelPosition, TILE_SIZE } from '../../world/grid';
-import { WorldViewportLayout, getCameraScrollForTarget, getWorldViewportLayout, gridToWorldPixel } from '../../world/camera';
+import { WorldViewportLayout, getCameraScrollForTarget, getExplorationCameraZoomForRegion, getVisibleTileCoverage, getWorldViewportLayout, getZoomedViewportDimensions, gridToWorldPixel } from '../../world/camera';
 import { RegionDefinition, RegionRegistry, getRegion } from '../../world/region';
 import { Tile, TileMap } from '../../world/tileMap';
 
@@ -29,10 +32,27 @@ const HUD_DEPTH = 20;
 const PANEL_DEPTH = 30;
 const COMBAT_EFFECT_DELAY_MS = 700;
 
+const terrainVisuals: Readonly<Record<string, { readonly fill: number; readonly debugLabel: string }>> = {
+    'forest-floor': { fill: 0x48634b, debugLabel: 'forest floor' },
+    'woodland-trail': { fill: 0x7a6f4d, debugLabel: 'woodland trail' },
+    'dense-grove': { fill: 0x243d2c, debugLabel: 'dense grove' },
+    meadow: { fill: 0x6f8f5f, debugLabel: 'meadow' },
+    'thicket-edge': { fill: 0x35533a, debugLabel: 'thicket edge' },
+    'old-growth-clearing': { fill: 0x8a814f, debugLabel: 'old-growth clearing' },
+    'rock-ground': { fill: 0x686d70, debugLabel: 'rock ground' },
+    'ridge-path': { fill: 0x8a8170, debugLabel: 'ridge path' },
+    'cliff-mass': { fill: 0x30343a, debugLabel: 'cliff mass' },
+    'narrow-pass': { fill: 0x555a60, debugLabel: 'narrow pass' },
+    plateau: { fill: 0x7d8587, debugLabel: 'plateau' },
+    'scree-edge': { fill: 0x4c5157, debugLabel: 'scree edge' },
+    overlook: { fill: 0x9a927d, debugLabel: 'overlook' }
+};
+
 export class GameScene extends Scene {
     private movementInput: MovementInput | null = null;
     private interactionKey: Input.Keyboard.Key | null = null;
     private inventoryKey: Input.Keyboard.Key | null = null;
+    private minimapKey: Input.Keyboard.Key | null = null;
     private attackKey: Input.Keyboard.Key | null = null;
     private combatPotionKey: Input.Keyboard.Key | null = null;
     private fleeKey: Input.Keyboard.Key | null = null;
@@ -66,6 +86,12 @@ export class GameScene extends Scene {
     private combatPanel: GameObjects.Container | null = null;
     private victoryPanel: GameObjects.Container | null = null;
     private debugPanel: GameObjects.Container | null = null;
+    private minimapBase: GameObjects.Graphics | null = null;
+    private minimapOverlay: GameObjects.Graphics | null = null;
+    private minimapMode: MinimapMode = 'off';
+    private minimapData: WildernessMinimapData | null = null;
+    private worldCamera: Cameras.Scene2D.Camera | null = null;
+    private uiCamera: Cameras.Scene2D.Camera | null = null;
     private titleOverlayElement: HTMLDivElement | null = null;
     private generationOverlayElement: HTMLDivElement | null = null;
     private currentWorldLayout: WorldViewportLayout | null = null;
@@ -79,9 +105,11 @@ export class GameScene extends Scene {
             throw new Error('Keyboard input is required for this prototype.');
         }
 
+        this.initializeCameras();
         this.movementInput = new MovementInput(this.input.keyboard);
         this.interactionKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.E);
         this.inventoryKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.I);
+        this.minimapKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.TAB);
         this.attackKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.A);
         this.combatPotionKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.P);
         this.fleeKey = this.input.keyboard.addKey(Input.Keyboard.KeyCodes.F);
@@ -104,7 +132,7 @@ export class GameScene extends Scene {
             this.input.keyboard.addKey(Input.Keyboard.KeyCodes.SPACE)
         ];
 
-        this.showTitleScreen('', parseUrlSeed(window.location.search) ?? '');
+        this.showTitleScreen('', parseUrlSeed(window.location.search) ?? '', parseUrlBiome(window.location.search) ?? '');
     }
 
     update(_time: number, _delta: number): void {
@@ -113,6 +141,10 @@ export class GameScene extends Scene {
         }
 
         if (import.meta.env.DEV && this.consumeDebugInput()) {
+            return;
+        }
+
+        if (import.meta.env.DEV && this.consumeMinimapInput()) {
             return;
         }
 
@@ -171,7 +203,7 @@ export class GameScene extends Scene {
         }
     }
 
-    private showTitleScreen(errorMessage = '', seedValue = ''): void {
+    private showTitleScreen(errorMessage = '', seedValue = '', biomeValue = ''): void {
         this.clearActiveRunPresentation();
         this.titleOverlayElement?.remove();
         this.generationOverlayElement?.remove();
@@ -213,8 +245,19 @@ export class GameScene extends Scene {
         button.style.fontSize = '16px';
         button.style.cursor = 'pointer';
 
+        const biomeSelect = document.createElement('select');
+        for (const value of ['', 'forest', 'mountain']) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = value.length === 0 ? 'Seed chooses biome' : value;
+            biomeSelect.append(option);
+        }
+        biomeSelect.value = biomeValue;
+        biomeSelect.style.padding = '10px 12px';
+        biomeSelect.style.fontSize = '16px';
+
         const hint = document.createElement('p');
-        hint.textContent = 'Blank seed creates a new seed. Reusing a seed recreates the same manifest.';
+        hint.textContent = 'Blank seed creates a new seed. Reusing a seed and biome recreates the same adventure.';
         hint.style.margin = '0';
         hint.style.color = '#d8dde8';
         hint.style.fontSize = '14px';
@@ -228,7 +271,7 @@ export class GameScene extends Scene {
         error.style.whiteSpace = 'pre-wrap';
 
         const start = (): void => {
-            this.requestNewGame(seedInput.value);
+            this.requestNewGame(seedInput.value, biomeSelect.value);
         };
 
         button.addEventListener('click', start);
@@ -238,26 +281,26 @@ export class GameScene extends Scene {
             }
         });
 
-        panel.append(title, seedInput, button, hint, error);
+        panel.append(title, seedInput, biomeSelect, button, hint, error);
         overlay.append(panel);
         parent.append(overlay);
         this.titleOverlayElement = overlay;
         seedInput.focus();
     }
 
-    private requestNewGame(seedInput: string): void {
+    private requestNewGame(seedInput: string, biomeInput?: string | null): void {
         this.showGenerationStatus(seedInput.trim().length === 0 ? 'new seed' : seedInput.trim());
 
         window.setTimeout(() => {
-            this.startNewGame(seedInput);
+            this.startNewGame(seedInput, biomeInput);
         }, 0);
     }
 
-    private startNewGame(seedInput: string): void {
+    private startNewGame(seedInput: string, biomeInput?: string | null): void {
         try {
-            this.handleStartGameResult(startGeneratedGame(seedInput, Date.now()));
+            this.handleStartGameResult(startGeneratedGame(seedInput, Date.now(), undefined, biomeInput));
         } catch (error) {
-            this.showTitleScreen(`Adventure generation failed unexpectedly.\n${error instanceof Error ? error.message : String(error)}`, seedInput);
+            this.showTitleScreen(`Adventure generation failed unexpectedly.\n${error instanceof Error ? error.message : String(error)}`, seedInput, biomeInput ?? '');
         }
     }
 
@@ -294,6 +337,7 @@ export class GameScene extends Scene {
         this.updateWorldCameraBounds();
         this.createPlayer();
         this.createHud();
+        this.createMinimapForActiveAdventure();
         this.syncPlayerFromRuntimeState();
         this.tryEventAt(this.runtimeState.playerPosition, 'enter');
     }
@@ -340,11 +384,14 @@ export class GameScene extends Scene {
     private renderCurrentRegion(): void {
         const region = this.getCurrentRegion();
         const tileMap = this.getCurrentTileMap();
+        const worldCamera = this.getWorldCamera();
+        worldCamera.setZoom(this.getCameraZoomForCurrentRegion());
         const layout = this.getWorldLayout(tileMap);
 
-        this.cameras.main.setBackgroundColor(region.render.backgroundColor);
+        worldCamera.setBackgroundColor(region.render.backgroundColor);
         this.regionLayer?.destroy();
         this.regionLayer = this.add.container(0, 0).setDepth(REGION_DEPTH);
+        this.showOnWorldCamera(this.regionLayer);
 
         for (let y = 0; y < tileMap.height; y += 1) {
             for (let x = 0; x < tileMap.width; x += 1) {
@@ -362,7 +409,7 @@ export class GameScene extends Scene {
                     pixel.y,
                     TILE_SIZE,
                     TILE_SIZE,
-                    this.getTileColor(tile, region)
+                    this.getTileColor(tile, region, tilePosition)
                 ));
             }
         }
@@ -377,7 +424,15 @@ export class GameScene extends Scene {
         ).setStrokeStyle(2, 0x9aa6b8));
     }
 
-    private getTileColor(tile: Tile, region: RegionDefinition): number {
+    private getTileColor(tile: Tile, region: RegionDefinition, position: GridPosition): number {
+        if (region.id === 'wilderness' && this.activeAdventure !== null) {
+            const descriptor = getTerrainDescriptorAt(this.activeAdventure.wildernessTerrain, position);
+
+            if (descriptor !== null) {
+                return terrainVisuals[descriptor.biomeTag]?.fill ?? region.render.floorColor;
+            }
+        }
+
         switch (tile.kind) {
             case 'floor':
                 return tile.eventId === undefined ? region.render.floorColor : region.render.eventColor;
@@ -393,6 +448,7 @@ export class GameScene extends Scene {
             .setDepth(PLAYER_DEPTH);
         this.facingMarker = this.add.rectangle(0, 0, 8, 8, 0x2a2e38)
             .setDepth(PLAYER_DEPTH + 1);
+        this.showOnWorldCamera([this.playerBody, this.facingMarker]);
     }
 
     private createHud(): void {
@@ -402,6 +458,7 @@ export class GameScene extends Scene {
             fontSize: 18,
             color: '#ffffff'
         }).setDepth(HUD_DEPTH).setScrollFactor(0);
+        this.showOnUiCamera(this.healthText);
         this.renderHud();
     }
 
@@ -412,7 +469,8 @@ export class GameScene extends Scene {
 
         const vitals = this.runtimeState.playerVitals;
         const seed = this.activeManifest?.seed ?? 'none';
-        this.healthText.setText(`${this.getCurrentRegionDisplayName()} | Health ${vitals.currentHealth}/${vitals.maxHealth} | Weapon ${this.getEquippedWeaponName()} | Potions ${this.runtimeState.inventory.potionQuantity} | Seed ${seed} | Move: Arrows/WASD | E: Interact | I: Inventory`);
+        const biome = this.activeManifest?.wildernessBiomeId ?? 'none';
+        this.healthText.setText(`${this.getCurrentRegionDisplayName()} | Biome ${biome} | Health ${vitals.currentHealth}/${vitals.maxHealth} | Weapon ${this.getEquippedWeaponName()} | Potions ${this.runtimeState.inventory.potionQuantity} | Seed ${seed} | Move: Arrows/WASD | E: Interact | I: Inventory`);
     }
 
     private syncPlayerFromRuntimeState(): void {
@@ -434,6 +492,7 @@ export class GameScene extends Scene {
         );
         this.facingMarker.setDepth(PLAYER_DEPTH + 1);
         this.syncCameraToPlayer();
+        this.renderMinimapOverlay();
     }
 
     private consumeInteractionInput(): boolean {
@@ -443,6 +502,17 @@ export class GameScene extends Scene {
 
         this.tryEventAt(getFacingTilePosition(this.runtimeState.playerPosition, this.runtimeState.facing), 'interact');
         return this.eventPanel !== null;
+    }
+
+    private consumeMinimapInput(): boolean {
+        if (this.minimapKey === null || !Input.Keyboard.JustDown(this.minimapKey)) {
+            return false;
+        }
+
+        this.minimapMode = nextMinimapMode(this.minimapMode);
+        this.renderMinimapBase();
+        this.renderMinimapOverlay();
+        return true;
     }
 
     private consumeDebugInput(): boolean {
@@ -565,10 +635,13 @@ export class GameScene extends Scene {
             this.renderCurrentRegion();
             this.updateWorldCameraBounds();
             this.syncPlayerFromRuntimeState();
+            this.renderMinimapBase();
+            this.renderMinimapOverlay();
         }
 
         this.renderHud();
         this.showEventPanel(result.title, result.message);
+        this.renderMinimapOverlay();
     }
 
     private startCombat(eventId: string, enemyId: string | undefined): void {
@@ -693,6 +766,7 @@ export class GameScene extends Scene {
             titleText,
             bodyText
         ]).setDepth(PANEL_DEPTH).setScrollFactor(0);
+        this.showOnUiCamera(this.eventPanel);
     }
 
     private showInventoryPanel(statusMessage = ''): void {
@@ -732,6 +806,7 @@ export class GameScene extends Scene {
             titleText,
             bodyText
         ]).setDepth(PANEL_DEPTH).setScrollFactor(0);
+        this.showOnUiCamera(this.inventoryPanel);
     }
 
     private closeInventoryPanel(): void {
@@ -746,17 +821,52 @@ export class GameScene extends Scene {
 
         this.debugPanel?.destroy();
         const width = 700;
-        const height = 430;
+        const height = 500;
         const x = 512;
         const y = 384;
         const tileMap = this.getCurrentTileMap();
         const layout = this.getWorldLayout(tileMap);
-        const camera = this.cameras.main;
+        const camera = this.getWorldCamera();
         const playerWorld = this.playerBody === null
             ? gridToWorldPixel(this.runtimeState.playerPosition, TILE_SIZE, layout)
             : { x: Math.round(this.playerBody.x), y: Math.round(this.playerBody.y) };
         const wildernessTopology = this.activeAdventure.wilderness.metadata.topology;
+        const wildernessAssembly = this.activeAdventure.wilderness.metadata.assembly;
+        const wildernessSpatial = wildernessAssembly.spatial;
+        const skeleton = this.activeAdventure.wilderness.graph.skeleton;
+        const optionalConnections = this.activeAdventure.wilderness.graph.optionalConnectionMetadata;
+        const refinement = wildernessAssembly.refinement;
+        const cameraZoom = camera.zoom;
+        const visibleTiles = getVisibleTileCoverage({ width: camera.width, height: camera.height }, TILE_SIZE, cameraZoom);
         const currentZone = this.getCurrentWildernessZone();
+        const currentAnchor = currentZone === null
+            ? undefined
+            : skeleton.nodes.find((node) => node.id === currentZone.macroNodeId);
+        const currentTerrain = this.runtimeState.currentRegionId === 'wilderness'
+            ? getTerrainDescriptorAt(this.activeAdventure.wildernessTerrain, this.runtimeState.playerPosition)
+            : null;
+        const terrainMetadata = this.activeAdventure.wildernessTerrain.metadata;
+        const entranceTransition = wildernessAssembly.boundaryTransitions.entrance;
+        const exitTransition = wildernessAssembly.boundaryTransitions.exit;
+        const entranceMarker = this.minimapData?.markers.find((marker) => marker.id === 'entrance');
+        const exitMarker = this.minimapData?.markers.find((marker) => marker.id === 'exit');
+        const playerCoarse = this.runtimeState.currentRegionId === 'wilderness'
+            ? refinedToCoarsePosition(this.runtimeState.playerPosition, WILDERNESS_REFINEMENT_SCALE_FOR_MINIMAP)
+            : null;
+        const minimapFootprint = this.minimapData === null
+            ? null
+            : calculateMinimapCameraFootprint({
+                scrollX: camera.scrollX,
+                scrollY: camera.scrollY,
+                viewportWidth: camera.width,
+                viewportHeight: camera.height,
+                zoom: camera.zoom,
+                tileSize: TILE_SIZE,
+                refinementScale: WILDERNESS_REFINEMENT_SCALE_FOR_MINIMAP,
+                minimap: this.minimapData.dimensions,
+                coarseWidth: this.minimapData.coarseWidth,
+                coarseHeight: this.minimapData.coarseHeight
+            });
         const lines = [
             `Seed: ${this.activeManifest.seed}`,
             `Title: ${this.activeManifest.title}`,
@@ -767,21 +877,52 @@ export class GameScene extends Scene {
             `Map pixels: ${layout.mapPixelDimensions.width}x${layout.mapPixelDimensions.height}`,
             `Viewport: ${layout.viewportDimensions.width}x${layout.viewportDimensions.height}`,
             `Camera scroll: (${Math.round(camera.scrollX)},${Math.round(camera.scrollY)})`,
+            `Camera zoom: ${cameraZoom.toFixed(2)}, coverage ${visibleTiles.x.toFixed(1)}x${visibleTiles.y.toFixed(1)} tiles`,
             `Camera bounds: ${layout.cameraBounds.width}x${layout.cameraBounds.height}`,
             `Exceeds viewport: x=${layout.exceedsViewport.x ? 'yes' : 'no'}, y=${layout.exceedsViewport.y ? 'yes' : 'no'}`,
             `Validation: passed before run start`,
-            `Wilderness: attempt ${this.activeAdventure.wilderness.metadata.attemptCount}, ${this.activeAdventure.wilderness.metadata.width}x${this.activeAdventure.wilderness.metadata.height}`,
+            `Biome: ${terrainMetadata.biomeId} (${terrainMetadata.biomeProfileVersion}), validation ${terrainMetadata.biomeValidationStatus}`,
+            `Structure: ${this.activeAdventure.wilderness.metadata.structuralPlanId}, sig ${this.activeAdventure.wilderness.metadata.structuralSignature}`,
+            `Realization: ${this.activeAdventure.wilderness.metadata.realizationId}`,
+            `Anchors: start ${this.activeAdventure.wilderness.metadata.structuralPlan.startAnchorId}, exit ${this.activeAdventure.wilderness.metadata.structuralPlan.exitAnchorId}`,
+            `Current terrain: ${currentTerrain === null ? 'none' : `${currentTerrain.category}, ${currentTerrain.biomeTag}`}`,
+            `Biome metrics: bottlenecks ${terrainMetadata.bottleneckCount}, vistas ${terrainMetadata.vistaCount}, plateaus/clearings ${terrainMetadata.plateauOrClearingCount}`,
+            `Entrance transition: anchor ${entranceTransition.anchorId}, ${entranceTransition.edge}, coarse (${entranceTransition.coarseTile.x},${entranceTransition.coarseTile.y}), refined (${entranceTransition.refinedTile.x},${entranceTransition.refinedTile.y}), spawn (${entranceTransition.inwardSpawnTile.x},${entranceTransition.inwardSpawnTile.y}), facing ${entranceTransition.arrivalFacing}`,
+            `Exit transition: anchor ${exitTransition.anchorId}, ${exitTransition.edge}, coarse (${exitTransition.coarseTile.x},${exitTransition.coarseTile.y}), refined (${exitTransition.refinedTile.x},${exitTransition.refinedTile.y}), spawn (${exitTransition.inwardSpawnTile.x},${exitTransition.inwardSpawnTile.y}), facing ${exitTransition.arrivalFacing}`,
+            `Minimap transitions: entrance ${entranceMarker === undefined ? 'none' : `(${entranceMarker.minimapPosition.x},${entranceMarker.minimapPosition.y})`}, exit ${exitMarker === undefined ? 'none' : `(${exitMarker.minimapPosition.x},${exitMarker.minimapPosition.y})`}`,
+            `Wilderness: attempt ${this.activeAdventure.wilderness.metadata.attemptCount}, coarse ${wildernessAssembly.coarseMapWidth}x${wildernessAssembly.coarseMapHeight}, refined ${refinement.refinedWidth}x${refinement.refinedHeight}`,
+            `Skeleton: ${skeleton.style}, ${skeleton.metadata.entranceAnchor.edge}->${skeleton.metadata.exitAnchor.edge}, anchors ${skeleton.metadata.anchorCount}, optional ${skeleton.metadata.optionalAnchorCount}`,
+            `Graph edges: required ${this.activeAdventure.wilderness.graph.requiredEdgeCount}, optional ${this.activeAdventure.wilderness.graph.optionalEdges.length}`,
+            `Beat route: ${skeleton.metadata.criticalRouteBeatSequence.join(' -> ')}`,
+            `Skeleton metrics: direct ${skeleton.metadata.entranceToExitDirectDistance}, route ${skeleton.metadata.estimatedCriticalRouteDistance}, spread ${skeleton.metadata.horizontalSpread}x${skeleton.metadata.verticalSpread}, turns ${skeleton.metadata.directionChangeCount}, collinear ${skeleton.metadata.collinearityScore.toFixed(2)}`,
+            `Optional graph: candidates ${optionalConnections.candidateCount}, accepted ${optionalConnections.acceptedCount}, loops ${optionalConnections.loopCount}, shortcuts ${optionalConnections.shortcutCount}, crossroads ${optionalConnections.crossroadsCount}`,
+            `Optional degree: avg ${optionalConnections.averageDegree.toFixed(2)}, max ${optionalConnections.maximumDegree}, bypass ${optionalConnections.requiredBeatBypassStatus}, shortest ${optionalConnections.shortestStartToExitBefore}->${optionalConnections.shortestStartToExitAfter}`,
             `Wild topology: critical ${wildernessTopology.criticalPathLength}, branches ${wildernessTopology.branchCount}, dead ends ${wildernessTopology.deadEndCount}, loops ${wildernessTopology.loopCount}`,
-            `Wild branch stats: longest ${wildernessTopology.longestBranch}, avg ${wildernessTopology.averageBranchLength.toFixed(1)}, optional tiles ${wildernessTopology.optionalTileCount}`,
             `Wild zones: ${this.activeAdventure.wilderness.metadata.zones.zoneCount}, connectors ${this.activeAdventure.wilderness.metadata.zones.connectorCount}, derived ${currentZone?.id ?? 'none'}`,
+            `Wild routes: ${wildernessSpatial.routeCount}, corridors ${wildernessAssembly.corridors.length}, bends ${wildernessSpatial.bendCount}, junctions ${wildernessSpatial.junctionCount}`,
+            `Wild widths: avg ${wildernessSpatial.averageRouteWidth.toFixed(1)}, min ${wildernessSpatial.minRouteWidth}, max ${wildernessSpatial.maxRouteWidth}, longest straight ${wildernessSpatial.longestStraightRun}`,
+            `Wild features: pockets ${wildernessSpatial.sidePocketCount}, blind spurs ${wildernessSpatial.blindSpurCount}, switchbacks ${wildernessSpatial.switchbackCount}, open ${(wildernessSpatial.openSpaceRatio * 100).toFixed(1)}%`,
+            `Wild composition: rect ${wildernessSpatial.rectangularityScore.toFixed(3)}, edge ${wildernessSpatial.edgeIrregularity.toFixed(3)}, straight ${wildernessSpatial.boundaryStraightness}, isolated ${wildernessSpatial.isolatedObstacleCount}`,
+            `Wild formations: ${wildernessSpatial.obstacleClusterCount}, avg ${wildernessSpatial.averageObstacleClusterSize.toFixed(1)}, routes ${wildernessSpatial.alternateLocalRouteCount}, conceal ${wildernessSpatial.concealmentOpportunityCount}, dead ${wildernessSpatial.meaningfulDeadEndCount}`,
+            `Wild validation: spatial ${wildernessAssembly.spatialValidationStatus}, adjacency ${wildernessAssembly.physicalAdjacencyValidationStatus}`,
+            `Refinement: visible straight ${refinement.largestVisibleStraight}, thresholds ${refinement.thresholdCount}, chambers ${refinement.microChamberCount}, subspaces ${refinement.subspaceCount}`,
             currentZone === null
                 ? 'Zone detail: none'
-                : `Zone detail: ${currentZone.role}, ${currentZone.motif}, ${currentZone.metadata.width}x${currentZone.metadata.height}, connectors ${currentZone.metadata.connectorCount}`,
+                : `Zone detail: ${currentZone.role}, ${currentZone.motif}, ${currentZone.metadata.shapeStyle}, ${currentZone.metadata.width}x${currentZone.metadata.height}`,
             currentZone === null
                 ? 'Zone macro: none'
-                : `Zone macro: (${currentZone.metadata.macroPosition.x},${currentZone.metadata.macroPosition.y}), ${currentZone.metadata.criticalPath ? 'critical' : 'optional'}`,
+                : `Zone macro: (${currentZone.metadata.macroPosition.x},${currentZone.metadata.macroPosition.y}), ${currentZone.metadata.criticalPath ? 'critical' : 'optional'}, junction ${currentZone.metadata.junctionStyle ?? 'none'}`,
+            currentAnchor === undefined
+                ? 'Current anchor: none'
+                : `Current anchor: ${currentAnchor.id}, ${currentAnchor.beatRole}, ${currentAnchor.importance}, content ${currentAnchor.contentIntent ?? 'none'}`,
+            this.minimapData === null
+                ? `Minimap: ${this.minimapMode}, hidden`
+                : `Minimap: ${this.minimapMode}, ${this.minimapData.dimensions.width}x${this.minimapData.dimensions.height}, player coarse ${playerCoarse === null ? 'outside' : `(${playerCoarse.x},${playerCoarse.y})`}`,
+            minimapFootprint === null
+                ? 'Minimap camera: none'
+                : `Minimap camera: (${minimapFootprint.x.toFixed(1)},${minimapFootprint.y.toFixed(1)},${minimapFootprint.width.toFixed(1)},${minimapFootprint.height.toFixed(1)})`,
             `Dungeon: attempt ${this.activeAdventure.dungeon.metadata.attemptCount}, ${this.activeAdventure.dungeon.metadata.width}x${this.activeAdventure.dungeon.metadata.height}, rooms ${this.activeAdventure.dungeon.metadata.rooms.length}`,
-            'C: Copy seed | M: Log ASCII maps | F9: Close'
+            'Tab: Minimap | C: Copy seed | M: Log ASCII maps | F9: Close'
         ];
         const background = this.add.rectangle(0, 0, width, height, 0x10151f, 0.98)
             .setStrokeStyle(2, 0x8ab4f8);
@@ -802,11 +943,160 @@ export class GameScene extends Scene {
             titleText,
             bodyText
         ]).setDepth(PANEL_DEPTH + 1).setScrollFactor(0);
+        this.showOnUiCamera(this.debugPanel);
     }
 
     private closeDebugPanel(): void {
         this.debugPanel?.destroy();
         this.debugPanel = null;
+        this.minimapBase = null;
+        this.minimapOverlay = null;
+        this.minimapData = null;
+    }
+
+    private createMinimapForActiveAdventure(): void {
+        this.minimapData = this.activeAdventure === null || !import.meta.env.DEV
+            ? null
+            : this.activeAdventure.wildernessMinimapData;
+        this.renderMinimapBase();
+        this.renderMinimapOverlay();
+    }
+
+    private renderMinimapBase(): void {
+        this.minimapBase?.destroy();
+        this.minimapBase = null;
+
+        if (!import.meta.env.DEV || this.minimapMode === 'off' || this.minimapData === null || this.runtimeState.currentRegionId !== 'wilderness') {
+            return;
+        }
+
+        const origin = this.getMinimapOrigin();
+        const graphics = this.add.graphics().setDepth(HUD_DEPTH + 2).setScrollFactor(0);
+        graphics.fillStyle(0x0b0f16, 0.92);
+        graphics.fillRect(origin.x - 6, origin.y - 6, this.minimapData.dimensions.width + 12, this.minimapData.dimensions.height + 12);
+        graphics.lineStyle(1, 0xd8dde8, 0.9);
+        graphics.strokeRect(origin.x - 6, origin.y - 6, this.minimapData.dimensions.width + 12, this.minimapData.dimensions.height + 12);
+
+        graphics.fillStyle(0x1d2633, 1);
+        graphics.fillRect(origin.x, origin.y, this.minimapData.dimensions.width, this.minimapData.dimensions.height);
+        graphics.fillStyle(0x496057, 1);
+
+        for (const tile of this.minimapData.walkable) {
+            graphics.fillRect(origin.x + tile.x * this.minimapData.dimensions.scale, origin.y + tile.y * this.minimapData.dimensions.scale, this.minimapData.dimensions.scale, this.minimapData.dimensions.scale);
+        }
+
+        if (this.minimapMode === 'diagnostic') {
+            for (const edge of this.minimapData.requiredEdges) {
+                graphics.lineStyle(2, edge.kind === 'critical' ? 0xe8d47a : 0x8ab4f8, 0.9);
+                graphics.lineBetween(origin.x + edge.from.x, origin.y + edge.from.y, origin.x + edge.to.x, origin.y + edge.to.y);
+            }
+
+            for (const edge of this.minimapData.optionalEdges) {
+                graphics.lineStyle(1, 0x72d6c9, 0.85);
+                graphics.lineBetween(origin.x + edge.from.x, origin.y + edge.from.y, origin.x + edge.to.x, origin.y + edge.to.y);
+            }
+        }
+
+        const showEvents = this.minimapMode === 'events' || this.minimapMode === 'diagnostic';
+        const showAnchors = this.minimapMode === 'diagnostic';
+
+        for (const marker of this.minimapData.markers) {
+            if (!showEvents && (marker.kind === 'enemy' || marker.kind === 'potion' || marker.kind === 'message')) {
+                continue;
+            }
+
+            if (!showAnchors && (marker.kind === 'anchor' || marker.kind === 'junction')) {
+                continue;
+            }
+
+            graphics.fillStyle(this.getMinimapMarkerColor(marker.kind), this.getMinimapMarkerAlpha(marker.id));
+            const size = marker.kind === 'junction' ? 5 : marker.kind === 'anchor' ? 4 : 6;
+            graphics.fillRect(origin.x + marker.minimapPosition.x - Math.floor(size / 2), origin.y + marker.minimapPosition.y - Math.floor(size / 2), size, size);
+        }
+
+        this.minimapBase = graphics;
+        this.showOnUiCamera(graphics);
+    }
+
+    private renderMinimapOverlay(): void {
+        this.minimapOverlay?.destroy();
+        this.minimapOverlay = null;
+
+        if (!import.meta.env.DEV || this.minimapMode === 'off' || this.minimapData === null || this.runtimeState.currentRegionId !== 'wilderness') {
+            return;
+        }
+
+        const origin = this.getMinimapOrigin();
+        const graphics = this.add.graphics().setDepth(HUD_DEPTH + 3).setScrollFactor(0);
+        const coarsePlayer = refinedToCoarsePosition(this.runtimeState.playerPosition, WILDERNESS_REFINEMENT_SCALE_FOR_MINIMAP);
+        const player = coarseToMinimapPosition(coarsePlayer, this.minimapData.dimensions);
+        graphics.fillStyle(0xffffff, 1);
+        graphics.fillCircle(origin.x + player.x, origin.y + player.y, 4);
+        graphics.lineStyle(1, 0x10151f, 1);
+        graphics.strokeCircle(origin.x + player.x, origin.y + player.y, 4);
+
+        if (this.minimapMode === 'diagnostic') {
+            const camera = this.getWorldCamera();
+            const footprint = calculateMinimapCameraFootprint({
+                scrollX: camera.scrollX,
+                scrollY: camera.scrollY,
+                viewportWidth: camera.width,
+                viewportHeight: camera.height,
+                zoom: camera.zoom,
+                tileSize: TILE_SIZE,
+                refinementScale: WILDERNESS_REFINEMENT_SCALE_FOR_MINIMAP,
+                minimap: this.minimapData.dimensions,
+                coarseWidth: this.minimapData.coarseWidth,
+                coarseHeight: this.minimapData.coarseHeight
+            });
+            graphics.lineStyle(1, 0xffffff, 0.9);
+            graphics.strokeRect(origin.x + footprint.x, origin.y + footprint.y, footprint.width, footprint.height);
+        }
+
+        this.minimapOverlay = graphics;
+        this.showOnUiCamera(graphics);
+    }
+
+    private getMinimapOrigin(): PixelPosition {
+        const uiCamera = this.getUiCamera();
+        const dimensions = this.minimapData?.dimensions ?? { width: 0, height: 0, scale: 1 };
+
+        return {
+            x: uiCamera.width - dimensions.width - 24,
+            y: 24
+        };
+    }
+
+    private getMinimapMarkerColor(kind: string): number {
+        switch (kind) {
+            case 'entrance':
+                return 0x8ab4f8;
+            case 'exit':
+                return 0xd9d36a;
+            case 'enemy':
+                return 0xd95f5f;
+            case 'potion':
+                return 0x72d68a;
+            case 'message':
+                return 0xd8dde8;
+            case 'junction':
+                return 0xffb86b;
+            case 'anchor':
+            default:
+                return 0xb0b8c8;
+        }
+    }
+
+    private getMinimapMarkerAlpha(id: string): number {
+        if (id === 'enemy' && this.runtimeState.events.consumedEventIds.has('wilderness-battle')) {
+            return 0.35;
+        }
+
+        if (id === 'potion' && this.runtimeState.events.consumedEventIds.has('wilderness-potion')) {
+            return 0.35;
+        }
+
+        return 1;
     }
 
     private logAsciiMaps(): void {
@@ -814,8 +1104,15 @@ export class GameScene extends Scene {
             return;
         }
 
-        console.info('Wilderness\n' + renderWildernessAscii(this.activeAdventure.wilderness));
+        console.info('Coarse Wilderness\n' + renderWildernessCoarseAscii(this.activeAdventure.wilderness));
+        console.info('Refined Wilderness\n' + renderWildernessAscii(this.activeAdventure.wilderness));
         console.info('Wilderness hierarchy\n' + renderWildernessHierarchySummary(this.activeAdventure.wilderness));
+        console.info(`Wilderness structure\nplan=${this.activeAdventure.wilderness.metadata.structuralPlanId}, signature=${this.activeAdventure.wilderness.metadata.structuralSignature}, realization=${this.activeAdventure.wilderness.metadata.realizationId}, plan=${JSON.stringify(this.activeAdventure.wilderness.metadata.structuralPlan)}`);
+        console.info(`Wilderness transitions\n${JSON.stringify(this.activeAdventure.wilderness.metadata.assembly.boundaryTransitions)}`);
+        console.info(`Biome profile and terrain\nbiome=${this.activeAdventure.wildernessTerrain.metadata.biomeId}, version=${this.activeAdventure.wildernessTerrain.metadata.biomeProfileVersion}, validation=${this.activeAdventure.wildernessTerrain.metadata.biomeValidationStatus}, tags=${JSON.stringify(this.activeAdventure.wildernessTerrain.metadata.terrainTagDistribution)}, categories=${JSON.stringify(this.activeAdventure.wildernessTerrain.metadata.terrainCategoryDistribution)}, landmarks=${JSON.stringify(this.activeAdventure.wildernessTerrain.metadata.landmarkIntents)}`);
+        if (this.minimapData !== null) {
+            console.info(`Wilderness minimap\nmode=${this.minimapMode}, size=${this.minimapData.dimensions.width}x${this.minimapData.dimensions.height}, scale=${this.minimapData.dimensions.scale}, walkable=${this.minimapData.walkable.length}, markers=${JSON.stringify(this.minimapData.markers)}, requiredEdges=${this.minimapData.requiredEdges.length}, optionalEdges=${this.minimapData.optionalEdges.length}, signature=${this.minimapData.staticSignature.slice(0, 240)}`);
+        }
         const currentZone = this.getCurrentWildernessZone();
 
         if (currentZone !== null) {
@@ -866,6 +1163,7 @@ export class GameScene extends Scene {
             titleText,
             bodyText
         ]).setDepth(PANEL_DEPTH).setScrollFactor(0);
+        this.showOnUiCamera(this.combatPanel);
     }
 
     private closeCombatPanel(): void {
@@ -979,6 +1277,7 @@ export class GameScene extends Scene {
             'Adventure Complete',
             `Seed: ${runSummary.seed ?? 'unknown'}`,
             `Title: ${runSummary.adventureTitle ?? 'Unknown Adventure'}`,
+            `Biome: ${this.activeManifest?.wildernessBiomeId ?? 'unknown'}`,
             `Regions visited: ${runSummary.regionsVisited.join(', ')}`,
             `Enemy victories: ${runSummary.regularEnemiesDefeated}`,
             `Boss victory: ${runSummary.bossVictory ? 'yes' : 'no'}`,
@@ -1007,6 +1306,7 @@ export class GameScene extends Scene {
             titleText,
             bodyText
         ]).setDepth(PANEL_DEPTH).setScrollFactor(0);
+        this.showOnUiCamera(this.victoryPanel);
     }
 
     private consumeVictoryInput(): void {
@@ -1050,6 +1350,8 @@ export class GameScene extends Scene {
         this.combatPanel?.destroy();
         this.victoryPanel?.destroy();
         this.debugPanel?.destroy();
+        this.minimapBase?.destroy();
+        this.minimapOverlay?.destroy();
         this.regionLayer?.destroy();
         this.playerBody?.destroy();
         this.facingMarker?.destroy();
@@ -1059,6 +1361,9 @@ export class GameScene extends Scene {
         this.combatPanel = null;
         this.victoryPanel = null;
         this.debugPanel = null;
+        this.minimapBase = null;
+        this.minimapOverlay = null;
+        this.minimapData = null;
         this.regionLayer = null;
         this.playerBody = null;
         this.facingMarker = null;
@@ -1076,9 +1381,14 @@ export class GameScene extends Scene {
         this.activeRegions = regions;
         this.runtimeState = createInitialRuntimeState();
         this.currentWorldLayout = null;
-        this.cameras.main.stopFollow();
-        this.cameras.main.setScroll(0, 0);
-        this.cameras.main.setBounds(0, 0, this.cameras.main.width, this.cameras.main.height);
+        const worldCamera = this.getWorldCamera();
+        worldCamera.stopFollow();
+        worldCamera.setZoom(1);
+        worldCamera.setScroll(0, 0);
+        worldCamera.setBounds(0, 0, worldCamera.width, worldCamera.height);
+        const uiCamera = this.getUiCamera();
+        uiCamera.setZoom(1);
+        uiCamera.setScroll(0, 0);
     }
 
     private getEquippedWeaponName(): string {
@@ -1138,18 +1448,25 @@ export class GameScene extends Scene {
     }
 
     private getWorldLayout(tileMap: TileMap): WorldViewportLayout {
-        const layout = getWorldViewportLayout(tileMap, TILE_SIZE, {
-            width: this.cameras.main.width,
-            height: this.cameras.main.height
-        });
+        const worldCamera = this.getWorldCamera();
+        const zoom = worldCamera.zoom || 1;
+        const layout = getWorldViewportLayout(
+            tileMap,
+            TILE_SIZE,
+            getZoomedViewportDimensions({ width: worldCamera.width, height: worldCamera.height }, zoom)
+        );
 
         this.currentWorldLayout = layout;
         return layout;
     }
 
+    private getCameraZoomForCurrentRegion(): number {
+        return getExplorationCameraZoomForRegion(this.runtimeState.currentRegionId);
+    }
+
     private updateWorldCameraBounds(): void {
         const layout = this.getWorldLayout(this.getCurrentTileMap());
-        this.cameras.main.setBounds(
+        this.getWorldCamera().setBounds(
             layout.cameraBounds.x,
             layout.cameraBounds.y,
             layout.cameraBounds.width,
@@ -1163,19 +1480,63 @@ export class GameScene extends Scene {
         }
 
         const layout = this.currentWorldLayout ?? this.getWorldLayout(this.getCurrentTileMap());
-        this.cameras.main.setBounds(
+        const worldCamera = this.getWorldCamera();
+        worldCamera.setBounds(
             layout.cameraBounds.x,
             layout.cameraBounds.y,
             layout.cameraBounds.width,
             layout.cameraBounds.height
         );
-        this.cameras.main.startFollow(this.playerBody, false, 1, 1);
+        worldCamera.startFollow(this.playerBody, false, 1, 1);
 
         const scroll = getCameraScrollForTarget({
             x: this.playerBody.x,
             y: this.playerBody.y
         }, layout);
-        this.cameras.main.setScroll(scroll.x, scroll.y);
+        worldCamera.setScroll(scroll.x, scroll.y);
+    }
+
+    private initializeCameras(): void {
+        this.worldCamera = this.cameras.main;
+        this.worldCamera.roundPixels = true;
+        this.worldCamera.setZoom(1);
+        this.worldCamera.setScroll(0, 0);
+
+        if (this.uiCamera === null) {
+            this.uiCamera = this.cameras.add(0, 0, this.worldCamera.width, this.worldCamera.height);
+        } else {
+            this.uiCamera.setViewport(0, 0, this.worldCamera.width, this.worldCamera.height);
+        }
+
+        this.uiCamera.roundPixels = true;
+        this.uiCamera.setZoom(1);
+        this.uiCamera.setScroll(0, 0);
+    }
+
+    private getWorldCamera(): Cameras.Scene2D.Camera {
+        if (this.worldCamera === null) {
+            this.initializeCameras();
+        }
+
+        return this.worldCamera as Cameras.Scene2D.Camera;
+    }
+
+    private getUiCamera(): Cameras.Scene2D.Camera {
+        if (this.uiCamera === null) {
+            this.initializeCameras();
+        }
+
+        return this.uiCamera as Cameras.Scene2D.Camera;
+    }
+
+    private showOnWorldCamera<T extends GameObjects.GameObject | GameObjects.GameObject[]>(object: T): T {
+        this.getUiCamera().ignore(object);
+        return object;
+    }
+
+    private showOnUiCamera<T extends GameObjects.GameObject | GameObjects.GameObject[]>(object: T): T {
+        this.getWorldCamera().ignore(object);
+        return object;
     }
 
     private getFacingOffset(direction: Direction): PixelPosition {

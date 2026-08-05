@@ -119,5 +119,5 @@ describe('procedural dungeon generation', () => {
         expect(destinationRegionId).toBe('boss-room');
         expect(destinationEntryPointId).toBe('fromDungeon');
         expect(generatedAdventure.regions['boss-room'].entryPoints.fromDungeon).toBeDefined();
-    });
+    }, 20_000);
 });
