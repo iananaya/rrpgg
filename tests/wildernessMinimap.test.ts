@@ -101,6 +101,15 @@ describe('wilderness minimap data', () => {
             .toBe(mountainMinimap.markers.find((marker) => marker.id === 'exit')?.structuralAnchorId);
     });
 
+    it('carries region contract references for minimap internals', () => {
+        const wilderness = generateWilderness('minimap-contracts');
+        const minimap = createWildernessMinimapData(wilderness);
+
+        expect(minimap.regionContracts.map((contract) => contract.id).sort())
+            .toEqual(wilderness.metadata.regionContracts.map((contract) => contract.id).sort());
+        expect(minimap.regionContracts.every((contract) => contract.assignedAnchors.length > 0)).toBe(true);
+    });
+
     it('can produce different minimap signatures for different seeds', () => {
         const first = createWildernessMinimapData(generateWilderness('minimap-a'));
         const second = createWildernessMinimapData(generateWilderness('minimap-b'));

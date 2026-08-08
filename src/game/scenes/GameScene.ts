@@ -839,6 +839,9 @@ export class GameScene extends Scene {
         const cameraZoom = camera.zoom;
         const visibleTiles = getVisibleTileCoverage({ width: camera.width, height: camera.height }, TILE_SIZE, cameraZoom);
         const currentZone = this.getCurrentWildernessZone();
+        const currentRegionContract = currentZone === null
+            ? null
+            : this.activeAdventure.wilderness.metadata.regionContracts.find((contract) => contract.id === currentZone.id) ?? null;
         const currentAnchor = currentZone === null
             ? undefined
             : skeleton.nodes.find((node) => node.id === currentZone.macroNodeId);
@@ -885,6 +888,10 @@ export class GameScene extends Scene {
             `Structure: ${this.activeAdventure.wilderness.metadata.structuralPlanId}, sig ${this.activeAdventure.wilderness.metadata.structuralSignature}`,
             `Realization: ${this.activeAdventure.wilderness.metadata.realizationId}`,
             `Anchors: start ${this.activeAdventure.wilderness.metadata.structuralPlan.startAnchorId}, exit ${this.activeAdventure.wilderness.metadata.structuralPlan.exitAnchorId}`,
+            `Region contracts: ${this.activeAdventure.wilderness.metadata.regionContracts.length}, current ${currentRegionContract?.id ?? 'none'}`,
+            currentRegionContract === null
+                ? 'Region contract: none'
+                : `Region contract: role ${currentRegionContract.role}, seed ${currentRegionContract.seedNamespace}, connectors ${currentRegionContract.connectors.length}, anchors ${currentRegionContract.assignedAnchors.join(',') || 'none'}`,
             `Current terrain: ${currentTerrain === null ? 'none' : `${currentTerrain.category}, ${currentTerrain.biomeTag}`}`,
             `Biome metrics: bottlenecks ${terrainMetadata.bottleneckCount}, vistas ${terrainMetadata.vistaCount}, plateaus/clearings ${terrainMetadata.plateauOrClearingCount}`,
             `Entrance transition: anchor ${entranceTransition.anchorId}, ${entranceTransition.edge}, coarse (${entranceTransition.coarseTile.x},${entranceTransition.coarseTile.y}), refined (${entranceTransition.refinedTile.x},${entranceTransition.refinedTile.y}), spawn (${entranceTransition.inwardSpawnTile.x},${entranceTransition.inwardSpawnTile.y}), facing ${entranceTransition.arrivalFacing}`,
@@ -1108,6 +1115,7 @@ export class GameScene extends Scene {
         console.info('Refined Wilderness\n' + renderWildernessAscii(this.activeAdventure.wilderness));
         console.info('Wilderness hierarchy\n' + renderWildernessHierarchySummary(this.activeAdventure.wilderness));
         console.info(`Wilderness structure\nplan=${this.activeAdventure.wilderness.metadata.structuralPlanId}, signature=${this.activeAdventure.wilderness.metadata.structuralSignature}, realization=${this.activeAdventure.wilderness.metadata.realizationId}, plan=${JSON.stringify(this.activeAdventure.wilderness.metadata.structuralPlan)}`);
+        console.info(`Wilderness region contracts\n${JSON.stringify(this.activeAdventure.wilderness.metadata.regionContracts)}`);
         console.info(`Wilderness transitions\n${JSON.stringify(this.activeAdventure.wilderness.metadata.assembly.boundaryTransitions)}`);
         console.info(`Biome profile and terrain\nbiome=${this.activeAdventure.wildernessTerrain.metadata.biomeId}, version=${this.activeAdventure.wildernessTerrain.metadata.biomeProfileVersion}, validation=${this.activeAdventure.wildernessTerrain.metadata.biomeValidationStatus}, tags=${JSON.stringify(this.activeAdventure.wildernessTerrain.metadata.terrainTagDistribution)}, categories=${JSON.stringify(this.activeAdventure.wildernessTerrain.metadata.terrainCategoryDistribution)}, landmarks=${JSON.stringify(this.activeAdventure.wildernessTerrain.metadata.landmarkIntents)}`);
         if (this.minimapData !== null) {

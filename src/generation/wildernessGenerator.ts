@@ -81,6 +81,13 @@ export interface MacroLayout {
     readonly positions: Readonly<Record<MacroNodeId, MacroPosition>>;
 }
 
+export interface GridBounds {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+}
+
 export interface BoundaryAnchor {
     readonly edge: BoundaryEdge;
     readonly normalizedOffset: number;
@@ -239,6 +246,40 @@ export interface WildernessGraph {
     readonly boundaryAnchors: {
         readonly entrance: BoundaryAnchor;
         readonly exit: BoundaryAnchor;
+    };
+}
+
+export type RegionContractRole = 'route' | 'junction' | 'landmark' | 'transition' | 'destination' | 'branch';
+
+export interface ConnectorContract {
+    readonly id: string;
+    readonly edgeId: string;
+    readonly fromRegionId: string;
+    readonly toRegionId: string;
+    readonly edge: ZoneEdge;
+    readonly position: GridPosition;
+    readonly destinationConnectorId: string;
+    readonly destinationPosition: GridPosition;
+    readonly destinationFacing: 'up' | 'down' | 'left' | 'right';
+}
+
+export interface RegionContract {
+    readonly id: string;
+    readonly seedNamespace: string;
+    readonly role: RegionContractRole;
+    readonly bounds: GridBounds;
+    readonly connectors: readonly ConnectorContract[];
+    readonly assignedAnchors: readonly string[];
+    readonly assignedEventIds: readonly string[];
+    readonly neighboringRegions: readonly string[];
+    readonly biomeIndependent: true;
+    readonly metadata: {
+        readonly macroNodeId: MacroNodeId;
+        readonly zoneRole: ZoneRole;
+        readonly motif: ZoneMotif;
+        readonly macroPosition: MacroPosition;
+        readonly criticalPath: boolean;
+        readonly optionalBranch: boolean;
     };
 }
 
@@ -518,6 +559,7 @@ export interface GeneratedWilderness {
         readonly structuralSignature: string;
         readonly realizationId: string;
         readonly biomeId: BiomeProfile['id'];
+        readonly regionContracts: readonly RegionContract[];
         readonly macroLayout: MacroLayout;
         readonly topology: WildernessTopologyMetrics;
         readonly zones: WildernessZoneMetadata;
@@ -1211,7 +1253,8 @@ const realizeWildernessStructuralPlan = (
     const macroEventCoordinates = chooseEventCoordinates(graph);
     const macroTileMap = convertWildernessGraphToTileMap(graph, macroEventCoordinates);
     const topology = calculateTopologyMetrics(graph, macroTileMap);
-    const zoneBuild = buildWildernessZones(graph, macroLayout, seed, realizationAttempt, biomeProfile);
+    const regionContracts = buildRegionContracts(structuralPlan);
+    const zoneBuild = realizeRegionContracts(regionContracts, graph, realizationAttempt, biomeProfile);
     const assembly = assembleWildernessWorld(zoneBuild.zones, graph, seed, realizationAttempt, biomeProfile);
     const startZoneId = zoneIdForNodeId(graph.entranceNodeId);
     const exitZoneId = zoneIdForNodeId(graph.exitNodeId);
@@ -1244,6 +1287,7 @@ const realizeWildernessStructuralPlan = (
             structuralSignature: structuralPlan.signature,
             realizationId,
             biomeId: biomeProfile.id,
+            regionContracts,
             macroLayout,
             topology,
             zones: {
@@ -4214,15 +4258,14 @@ const getInwardGlobalPosition = (
     return { x: transitionPosition.x, y: transitionPosition.y - 1 };
 };
 
-const chooseZoneDimensions = (
+const chooseContractZoneDimensions = (
     role: ZoneRole,
     motif: ZoneMotif,
-    random: SeededRandom,
-    biomeProfile: BiomeProfile
+    random: SeededRandom
 ): ZoneDimensions => {
     const adjust = (dimensions: ZoneDimensions): ZoneDimensions => ({
-        width: Math.max(10, Math.round(dimensions.width * (0.9 + biomeProfile.spaces.opennessPreference * 0.2))),
-        height: Math.max(8, Math.round(dimensions.height * (0.94 + biomeProfile.spaces.vistaPreference * 0.04)))
+        width: Math.max(10, Math.round(dimensions.width * 1.01)),
+        height: Math.max(8, Math.round(dimensions.height * 0.97))
     });
 
     if (role === 'reward' || role === 'vista' || motif === 'reward-pocket' || motif === 'vista-pocket') {
@@ -4427,24 +4470,19 @@ const countConvergenceNodes = (graph: WildernessGraph): number => {
     }).length;
 };
 
-const buildWildernessZones = (
-    graph: WildernessGraph,
-    macroLayout: MacroLayout,
-    seed: string,
-    attemptCount: number,
-    biomeProfile: BiomeProfile
-): {
-    readonly zones: Readonly<Record<string, WildernessZoneDefinition>>;
-    readonly zoneConnectors: Readonly<Record<string, WildernessZoneConnector>>;
-} => {
+export const buildRegionContracts = (
+    structuralPlan: WildernessStructuralPlan
+): readonly RegionContract[] => {
+    const graph = structuralPlan.graph;
+    const macroLayout = createMacroLayout(graph);
     const connectorDraftsByZone = new Map<string, WildernessZoneConnector[]>();
     const zoneConnectors: Record<string, WildernessZoneConnector> = {};
     const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
     const dimensionsByZoneId = new Map(graph.nodes.map((node) => {
         const zoneId = zoneIdForNodeId(node.id);
-        const zoneRandom = createSeededRandom(`${seed}:wilderness:zone:${zoneId}:size:${attemptCount}`);
+        const zoneRandom = createSeededRandom(`${structuralPlan.seed}:structure:region-contract:${zoneId}:bounds:${structuralPlan.metadata.attemptCount}`);
 
-        return [zoneId, chooseZoneDimensions(node.role, node.motif, zoneRandom, biomeProfile)];
+        return [zoneId, chooseContractZoneDimensions(node.role, node.motif, zoneRandom)];
     }));
     const rectanglesByZoneId = placeZoneRectangles(graph, macroLayout, dimensionsByZoneId);
 
@@ -4460,8 +4498,8 @@ const buildWildernessZones = (
             macroLayout.positions[from.id] ?? from.position,
             macroLayout.positions[to.id] ?? to.position
         );
-        const fromDimensions = dimensionsByZoneId.get(zoneIdForNodeId(from.id)) ?? chooseZoneDimensions(from.role, from.motif, createSeededRandom(`${seed}:wilderness:zone:${from.id}:fallback`), biomeProfile);
-        const toDimensions = dimensionsByZoneId.get(zoneIdForNodeId(to.id)) ?? chooseZoneDimensions(to.role, to.motif, createSeededRandom(`${seed}:wilderness:zone:${to.id}:fallback`), biomeProfile);
+        const fromDimensions = dimensionsByZoneId.get(zoneIdForNodeId(from.id)) ?? chooseContractZoneDimensions(from.role, from.motif, createSeededRandom(`${structuralPlan.seed}:structure:region-contract:${from.id}:fallback`));
+        const toDimensions = dimensionsByZoneId.get(zoneIdForNodeId(to.id)) ?? chooseContractZoneDimensions(to.role, to.motif, createSeededRandom(`${structuralPlan.seed}:structure:region-contract:${to.id}:fallback`));
         const forwardDraft = createZoneConnector(edge, from.id, to.id, direction, fromDimensions);
         const backwardDraft = createZoneConnector(edge, to.id, from.id, getOppositeDirection(direction), toDimensions);
         const forwardPlaced = addConnectorDraft(connectorDraftsByZone, forwardDraft, fromDimensions);
@@ -4476,21 +4514,60 @@ const buildWildernessZones = (
         zoneConnectors[backward.id] = backward;
     }
 
-    const zones = Object.fromEntries(graph.nodes.map((node) => {
+    return graph.nodes.map((node): RegionContract => {
         const zoneId = zoneIdForNodeId(node.id);
         const connectors = connectorDraftsByZone.get(zoneId) ?? [];
-        const dimensions = dimensionsByZoneId.get(zoneId) ?? chooseZoneDimensions(node.role, node.motif, createSeededRandom(`${seed}:wilderness:zone:${zoneId}:fallback`), biomeProfile);
-        const zoneRandom = createSeededRandom(`${seed}:wilderness:zone:${zoneId}:map:${attemptCount}`);
         const macroPosition = macroLayout.positions[node.id] ?? { x: 0, y: 0 };
         const rectangle = rectanglesByZoneId.get(zoneId) ?? {
             zoneId,
             x: WORLD_MARGIN,
             y: WORLD_MARGIN,
-            width: dimensions.width,
-            height: dimensions.height
+            width: dimensionsByZoneId.get(zoneId)?.width ?? 20,
+            height: dimensionsByZoneId.get(zoneId)?.height ?? 14
         };
 
-        return [zoneId, createWildernessZone(node, graph, connectors, dimensions, macroPosition, rectangle, zoneRandom, attemptCount, biomeProfile)];
+        return {
+            id: zoneId,
+            seedNamespace: `${structuralPlan.seed}:region:${zoneId}`,
+            role: regionContractRoleForNode(node),
+            bounds: {
+                x: rectangle.x,
+                y: rectangle.y,
+                width: rectangle.width,
+                height: rectangle.height
+            },
+            connectors: connectors.map(connectorToContract),
+            assignedAnchors: [node.id],
+            assignedEventIds: getAssignedEventIdsForNode(node.id, graph),
+            neighboringRegions: connectors.map((connector) => connector.destinationZoneId).sort(),
+            biomeIndependent: true,
+            metadata: {
+                macroNodeId: node.id,
+                zoneRole: node.role,
+                motif: node.motif,
+                macroPosition,
+                criticalPath: node.criticalPath,
+                optionalBranch: node.optionalBranch
+            }
+        };
+    });
+};
+
+const realizeRegionContracts = (
+    contracts: readonly RegionContract[],
+    graph: WildernessGraph,
+    attemptCount: number,
+    biomeProfile: BiomeProfile
+): {
+    readonly zones: Readonly<Record<string, WildernessZoneDefinition>>;
+    readonly zoneConnectors: Readonly<Record<string, WildernessZoneConnector>>;
+} => {
+    const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+    const zoneConnectors = Object.fromEntries(contracts.flatMap((contract) => {
+        return contract.connectors.map((connector) => [connector.id, connectorContractToWildernessConnector(connector)]);
+    }));
+    const zones = Object.fromEntries(contracts.map((contract) => {
+        return [contract.id, realizeRegion(contract, graph, nodeById, attemptCount, biomeProfile)];
     }));
 
     return {
@@ -4498,6 +4575,127 @@ const buildWildernessZones = (
         zoneConnectors
     };
 };
+
+export const realizeRegion = (
+    contract: RegionContract,
+    graph: WildernessGraph,
+    nodeById: ReadonlyMap<string, WildernessGraphNode>,
+    attemptCount: number,
+    biomeProfile: BiomeProfile
+): WildernessZoneDefinition => {
+    const node = nodeById.get(contract.metadata.macroNodeId);
+
+    if (node === undefined) {
+        throw new Error(`Cannot realize missing region contract anchor: ${contract.metadata.macroNodeId}`);
+    }
+
+    const dimensions = {
+        width: contract.bounds.width,
+        height: contract.bounds.height
+    };
+    const rectangle = {
+        zoneId: contract.id,
+        x: contract.bounds.x,
+        y: contract.bounds.y,
+        width: contract.bounds.width,
+        height: contract.bounds.height
+    };
+    const random = createSeededRandom(`${contract.seedNamespace}:realization:${biomeProfile.id}:map:${attemptCount}`);
+
+    return createWildernessZone(
+        node,
+        graph,
+        contract.connectors.map(connectorContractToWildernessConnector),
+        dimensions,
+        contract.metadata.macroPosition,
+        rectangle,
+        random,
+        attemptCount,
+        biomeProfile
+    );
+};
+
+const regionContractRoleForNode = (node: WildernessGraphNode): RegionContractRole => {
+    if (node.kind === 'entrance') {
+        return 'transition';
+    }
+
+    if (node.kind === 'exit') {
+        return 'destination';
+    }
+
+    if (node.role === 'fork' || node.role === 'convergence') {
+        return 'junction';
+    }
+
+    if (node.role === 'reward' || node.role === 'vista' || node.role === 'enemy') {
+        return 'landmark';
+    }
+
+    if (node.optionalBranch || node.deadEnd) {
+        return 'branch';
+    }
+
+    return 'route';
+};
+
+const getAssignedEventIdsForNode = (
+    nodeId: string,
+    graph: WildernessGraph
+): readonly string[] => {
+    const eventIds: string[] = [];
+
+    if (nodeId === graph.entranceNodeId) {
+        eventIds.push(TOWN_TRANSITION_EVENT_ID);
+    }
+
+    if (nodeId === graph.exitNodeId) {
+        eventIds.push(DUNGEON_TRANSITION_EVENT_ID);
+    }
+
+    if (nodeId === graph.eventNodeIds.enemy) {
+        eventIds.push(ENEMY_EVENT_ID);
+    }
+
+    if (nodeId === graph.eventNodeIds.potion) {
+        eventIds.push(POTION_EVENT_ID);
+    }
+
+    if (nodeId === graph.eventNodeIds.message) {
+        eventIds.push(MESSAGE_EVENT_ID);
+    }
+
+    return eventIds;
+};
+
+const connectorToContract = (connector: WildernessZoneConnector): ConnectorContract => ({
+    id: connector.id,
+    edgeId: connector.edgeId,
+    fromRegionId: connector.fromZoneId,
+    toRegionId: connector.toZoneId,
+    edge: connector.edge,
+    position: connector.position,
+    destinationConnectorId: connector.destinationConnectorId,
+    destinationPosition: connector.destinationPosition,
+    destinationFacing: connector.destinationFacing
+});
+
+const connectorContractToWildernessConnector = (
+    connector: ConnectorContract
+): WildernessZoneConnector => ({
+    id: connector.id,
+    edgeId: connector.edgeId,
+    fromZoneId: connector.fromRegionId,
+    toZoneId: connector.toRegionId,
+    edge: connector.edge,
+    position: connector.position,
+    coordinate: connector.position,
+    width: 1,
+    destinationZoneId: connector.toRegionId,
+    destinationConnectorId: connector.destinationConnectorId,
+    destinationPosition: connector.destinationPosition,
+    destinationFacing: connector.destinationFacing
+});
 
 const createWildernessZone = (
     node: WildernessGraphNode,

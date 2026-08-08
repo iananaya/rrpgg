@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { buildAdventureFromManifest } from '../src/generation/adventureBuilder';
 import { generateFixedAdventureManifest } from '../src/generation/adventureManifest';
 import {
+    buildRegionContracts,
     findContainingWildernessZone,
     createOptionalConnectionPlan,
     generateAdventureSkeleton,
     generateOptionalConnectionCandidates,
     generateWilderness,
     generateWildernessGraph,
+    generateWildernessStructuralPlan,
     renderWildernessAscii,
     renderWildernessZoneAscii,
     validateAdventureSkeleton,
@@ -194,6 +196,60 @@ describe('procedural wilderness generation', () => {
 
     it('can generate different graph topologies for different seeds', () => {
         expect(generateWildernessGraph('graph-seed-a')).not.toEqual(generateWildernessGraph('graph-seed-b'));
+    });
+
+    it('creates deterministic region contracts for the same structural plan seed', () => {
+        const first = buildRegionContracts(generateWildernessStructuralPlan('contract-determinism'));
+        const second = buildRegionContracts(generateWildernessStructuralPlan('contract-determinism'));
+
+        expect(first).toEqual(second);
+    });
+
+    it('can create different region contracts for different seeds', () => {
+        const first = buildRegionContracts(generateWildernessStructuralPlan('contract-seed-a'));
+        const second = buildRegionContracts(generateWildernessStructuralPlan('contract-seed-b'));
+
+        expect(first).not.toEqual(second);
+    }, 20_000);
+
+    it('covers every structural anchor with exactly one region contract assignment', () => {
+        const structuralPlan = generateWildernessStructuralPlan('contract-anchor-coverage');
+        const contracts = buildRegionContracts(structuralPlan);
+        const assignedAnchors = contracts.flatMap((contract) => contract.assignedAnchors).sort();
+        const structuralAnchors = structuralPlan.anchors.map((anchor) => anchor.id).sort();
+
+        expect(assignedAnchors).toEqual(structuralAnchors);
+        expect(new Set(assignedAnchors).size).toBe(assignedAnchors.length);
+    });
+
+    it('creates valid connector contracts and unique deterministic seed namespaces', () => {
+        const contracts = buildRegionContracts(generateWildernessStructuralPlan('contract-connectors'));
+        const contractIds = new Set(contracts.map((contract) => contract.id));
+        const seedNamespaces = contracts.map((contract) => contract.seedNamespace);
+
+        expect(new Set(seedNamespaces).size).toBe(seedNamespaces.length);
+
+        for (const contract of contracts) {
+            expect(contract.biomeIndependent).toBe(true);
+            expect(contract.bounds.width).toBeGreaterThan(0);
+            expect(contract.bounds.height).toBeGreaterThan(0);
+
+            for (const connector of contract.connectors) {
+                expect(connector.fromRegionId).toBe(contract.id);
+                expect(contractIds.has(connector.toRegionId)).toBe(true);
+                expect(contract.neighboringRegions).toContain(connector.toRegionId);
+            }
+        }
+    });
+
+    it('stores realized region contracts on generated wilderness metadata', () => {
+        const generated = generateWilderness('contract-generated-world');
+        const contractIds = new Set(generated.metadata.regionContracts.map((contract) => contract.id));
+
+        expect(generated.metadata.regionContracts).toHaveLength(Object.keys(generated.zones).length);
+        expect(contractIds).toEqual(new Set(Object.keys(generated.zones)));
+        expect(generated.metadata.regionContracts.flatMap((contract) => contract.assignedEventIds).sort())
+            .toEqual(['wilderness-battle', 'wilderness-potion', 'wilderness-to-dungeon', 'wilderness-to-town', 'wilderness-warning']);
     });
 
     it('can generate different hierarchy for different seeds', () => {

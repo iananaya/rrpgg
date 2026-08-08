@@ -56,6 +56,17 @@ export interface WildernessMinimapData {
     readonly walkable: readonly GridPosition[];
     readonly blocked: readonly GridPosition[];
     readonly markers: readonly MinimapMarker[];
+    readonly regionContracts: readonly {
+        readonly id: string;
+        readonly role: string;
+        readonly bounds: {
+            readonly x: number;
+            readonly y: number;
+            readonly width: number;
+            readonly height: number;
+        };
+        readonly assignedAnchors: readonly string[];
+    }[];
     readonly requiredEdges: readonly MinimapEdge[];
     readonly optionalEdges: readonly MinimapEdge[];
     readonly staticSignature: string;
@@ -188,6 +199,12 @@ export const createWildernessMinimapData = (
         walkable,
         blocked,
         markers,
+        regionContracts: wilderness.metadata.regionContracts.map((contract) => ({
+            id: contract.id,
+            role: contract.role,
+            bounds: contract.bounds,
+            assignedAnchors: contract.assignedAnchors
+        })),
         requiredEdges,
         optionalEdges,
         staticSignature: [
